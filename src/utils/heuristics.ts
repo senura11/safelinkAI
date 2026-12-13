@@ -270,3 +270,32 @@ export function runLayer1Heuristics(rawUrl: string): Layer1Result {
     flagsTriggered,
   };
 }
+
+export function createScreenshotOnlyLayer1(screenshotName = 'Uploaded Screenshot'): Layer1Result {
+  return {
+    normalizedUrl: '',
+    defangedUrl: `Screenshot: ${screenshotName}`,
+    protocol: 'image',
+    hostname: screenshotName,
+    tld: 'N/A',
+    subdomainCount: 0,
+    hasRawIp: false,
+    hasAtSymbol: false,
+    isSuspiciousTld: false,
+    isUrlShortener: false,
+    isHttpOnly: false,
+    hasExcessiveSubdomains: false,
+    isScreenshotOnly: true,
+    checks: [
+      {
+        id: 'screenshot-vision',
+        label: 'Multimodal Screenshot Inspection',
+        status: 'warn',
+        value: screenshotName,
+        detail: 'No manual URL was pasted; analyzing text and embedded links directly from the uploaded screenshot.',
+      },
+    ],
+    flagsTriggered: [],
+  };
+}
+

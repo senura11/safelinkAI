@@ -1,25 +1,33 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertOctagon,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  FileDown,
   Globe,
+  Image as ImageIcon,
+  Loader2,
   Lock,
   LockOpen,
   MessageSquareWarning,
+  Route,
   ShieldAlert,
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react';
 import type { HeuristicStatus, Layer1Result, Layer2Result, VerdictLevel } from '../types/scanner';
+import { defangUrl } from '../utils/heuristics';
+import { downloadSecurityReportPdf } from '../utils/pdfReport';
 
 interface ResultsDashboardProps {
   layer1: Layer1Result;
   layer2: Layer2Result | null;
   isLoadingLayer2: boolean;
   scannedAt?: string;
+  screenshotName?: string;
 }
 
 function getVerdictTheme(verdict: VerdictLevel) {
@@ -68,11 +76,20 @@ export function ResultsDashboard({
   layer2,
   isLoadingLayer2,
   scannedAt,
+  screenshotName,
 }: ResultsDashboardProps) {
   const [techExpanded, setTechExpanded] = useState(false);
   const [copiedDefanged, setCopiedDefanged] = useState(false);
   const [copiedWhatsapp, setCopiedWhatsapp] = useState(false);
   const [showWhatsappPreview, setShowWhatsappPreview] = useState(false);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (layer2?.redirectTrace?.redirected || layer2?.redirectTrace?.blockedReason) {
+      setTechExpanded(true);
+    }
+  }, [layer2]);
 
   const handleCopy = async (text: string, type: 'defanged' | 'whatsapp') => {
     try {
@@ -85,7 +102,6 @@ export function ResultsDashboard({
         setTimeout(() => setCopiedWhatsapp(false), 2000);
       }
     } catch {
-      // Clipboard fallback if permissions block writeText
       const textarea = document.createElement('textarea');
       textarea.value = text;
       textarea.style.position = 'fixed';
@@ -104,9 +120,26 @@ export function ResultsDashboard({
     }
   };
 
+  const handleDownloadPdf = async () => {
+    if (!layer2 || isGeneratingPdf) return;
+    setPdfError(null);
+    setIsGeneratingPdf(true);
+    try {
+      await downloadSecurityReportPdf({
+        layer1,
+        layer2,
+        scannedAt,
+        screenshotName,
+      });
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Unable to generate PDF report.');
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
   const flaggedCount = layer1.checks.filter((c) => c.status !== 'pass').length;
 
-  // Radial gauge calculations
   const score = layer2?.riskScore ?? 0;
   const radius = 48;
   const circumference = 2 * Math.PI * radius;
@@ -115,26 +148,37 @@ export function ResultsDashboard({
   const theme = layer2 ? getVerdictTheme(layer2.verdict) : null;
   const VerdictIcon = theme?.icon ?? ShieldCheck;
 
+  const defangedCopyTarget = layer1.isScreenshotOnly
+    ? layer2?.extractedUrl
+      ? defangUrl(layer2.extractedUrl)
+      : layer1.defangedUrl
+    : layer1.defangedUrl;
+
   const whatsappText =
     layer2?.whatsappWarning ||
-    `Security Alert (${layer2?.verdict ?? 'WARNING'}): Do not open ${layer1.defangedUrl}. Risk score: ${score}/100.`;
+    `Security Alert (${layer2?.verdict ?? 'WARNING'}): Do not open ${defangedCopyTarget}. Risk score: ${score}/100.`;
+
+  const redirectTrace = layer2?.redirectTrace;
+  const hasExtractedContent = Boolean(layer2?.extractedText || layer2?.extractedUrl);
 
   return (
     <section aria-label="Scan Results Dashboard" className="space-y-6">
       {/* Primary Verdict + Risk Gauge Card */}
-      <div className="rounded-xl border border-slate-800 bg-slate-800/50 p-6 md:p-8">
+      <div className="rounded-xl border border-emerald-500/25 bg-[#0d0d0d]/85 backdrop-blur-sm p-4 sm:p-6 md:p-8">
         {isLoadingLayer2 || !layer2 ? (
-          <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-            <div className="flex items-center gap-6">
-              <div className="h-28 w-28 shrink-0 animate-pulse rounded-full border-4 border-slate-700 bg-slate-900/70" />
-              <div className="space-y-3">
-                <div className="h-4 w-36 animate-pulse rounded bg-slate-700" />
-                <div className="h-7 w-64 animate-pulse rounded bg-slate-700" />
-                <div className="h-4 w-72 animate-pulse rounded bg-slate-800" />
+          <div className="flex flex-col gap-5 sm:gap-6 md:flex-row md:items-center md:justify-between">
+            <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:gap-6">
+              <div className="h-24 w-24 shrink-0 animate-pulse rounded-full border-4 border-emerald-500/25 bg-[#050505]/80 sm:h-28 sm:w-28" />
+              <div className="min-w-0 flex-1 space-y-3">
+                <div className="h-4 w-36 max-w-full animate-pulse rounded bg-neutral-800" />
+                <div className="h-7 w-64 max-w-full animate-pulse rounded bg-neutral-800" />
+                <div className="h-4 w-72 max-w-full animate-pulse rounded bg-neutral-900" />
               </div>
             </div>
-            <div className="text-sm text-cyan-300">
-              Layer 1 heuristics complete ({flaggedCount} signal{flaggedCount === 1 ? '' : 's'} flagged). Running AI threat analysis...
+            <div className="text-sm leading-relaxed text-emerald-300">
+              {layer1.isScreenshotOnly
+                ? 'Inspecting uploaded screenshot with Multimodal AI Vision & tracing any links...'
+                : `Layer 1 heuristics complete (${flaggedCount} signal${flaggedCount === 1 ? '' : 's'} flagged). Tracing redirects & running AI threat analysis...`}
             </div>
           </div>
         ) : (
@@ -150,7 +194,7 @@ export function ResultsDashboard({
                     fill="none"
                     stroke="currentColor"
                     strokeWidth="9"
-                    className="text-slate-900"
+                    className="text-neutral-900"
                   />
                   <circle
                     cx="60"
@@ -169,12 +213,12 @@ export function ResultsDashboard({
                   <span className={`font-mono text-3xl font-bold tabular-nums ${theme?.text}`}>
                     {score}
                   </span>
-                  <span className="text-[11px] font-medium text-slate-400">of 100</span>
+                  <span className="text-[11px] font-medium text-neutral-400">of 100</span>
                 </div>
               </div>
 
               <div className="min-w-0 space-y-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-400">
                   <span>{layer2.scamCategory}</span>
                   <span aria-hidden="true">·</span>
                   <span>{theme?.summaryLabel}</span>
@@ -198,18 +242,44 @@ export function ResultsDashboard({
                   </h2>
                 </div>
 
-                <p className="break-all font-mono text-xs text-slate-300">
-                  Defanged target: <span className="text-cyan-300">{layer1.defangedUrl}</span>
+                <p className="break-all font-mono text-xs text-neutral-300">
+                  Defanged target: <span className="text-emerald-300">{defangedCopyTarget}</span>
                 </p>
+
+                {redirectTrace?.redirected && (
+                  <p className="break-all font-mono text-xs text-amber-300">
+                    Unmasked destination:{' '}
+                    <span className="text-amber-200">{redirectTrace.defangedFinalUrl}</span>
+                  </p>
+                )}
               </div>
             </div>
 
-            {/* Safe Sharing Action Buttons */}
-            <div className="flex flex-wrap items-center gap-3 lg:justify-end">
+            {/* Safe Sharing & Official PDF Report Utilities */}
+            <div className="flex flex-wrap items-center gap-2.5 lg:justify-end">
               <button
                 type="button"
-                onClick={() => handleCopy(layer1.defangedUrl, 'defanged')}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                onClick={handleDownloadPdf}
+                disabled={isGeneratingPdf}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-300 transition-colors hover:border-emerald-400 hover:bg-emerald-500/25 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                {isGeneratingPdf ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Building PDF...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Download PDF Report</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleCopy(defangedCopyTarget, 'defanged')}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-[#050505]/90 px-3.5 py-2.5 text-xs font-medium text-neutral-200 transition-colors hover:border-emerald-400/60 hover:bg-[#141414] whitespace-nowrap shrink-0"
               >
                 {copiedDefanged ? (
                   <>
@@ -227,7 +297,7 @@ export function ResultsDashboard({
               <button
                 type="button"
                 onClick={() => handleCopy(whatsappText, 'whatsapp')}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-[#050505]/90 px-3.5 py-2.5 text-xs font-medium text-neutral-200 transition-colors hover:border-emerald-400/60 hover:bg-[#141414] whitespace-nowrap shrink-0"
               >
                 {copiedWhatsapp ? (
                   <>
@@ -245,7 +315,7 @@ export function ResultsDashboard({
               <button
                 type="button"
                 onClick={() => setShowWhatsappPreview((prev) => !prev)}
-                className="text-xs font-medium text-slate-400 underline-offset-4 hover:text-slate-200 hover:underline whitespace-nowrap shrink-0"
+                className="text-xs font-medium text-neutral-400 underline-offset-4 hover:text-emerald-300 hover:underline whitespace-nowrap shrink-0"
               >
                 {showWhatsappPreview ? 'Hide Alert Draft' : 'Preview Alert'}
               </button>
@@ -253,26 +323,69 @@ export function ResultsDashboard({
           </div>
         )}
 
+        {pdfError && (
+          <p className="mt-3 text-xs text-red-300">{pdfError}</p>
+        )}
+
         {layer2 && !isLoadingLayer2 && showWhatsappPreview && (
-          <div className="mt-5 border-t border-slate-700/60 pt-4">
+          <div className="mt-5 border-t border-emerald-500/20 pt-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-400">
+              <span className="text-xs font-medium text-neutral-400">
                 WhatsApp Family Warning Draft (Safe Defanged Text)
               </span>
             </div>
-            <pre className="mt-2 whitespace-pre-wrap rounded-lg bg-slate-950/80 p-3.5 font-sans text-xs leading-relaxed text-slate-200">
+            <pre className="mt-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-lg border border-emerald-500/15 bg-[#050505]/95 p-3.5 font-sans text-xs leading-relaxed text-neutral-200">
               {whatsappText}
             </pre>
           </div>
         )}
       </div>
 
+      {/* Multimodal Screenshot Extraction Summary (when image was scanned) */}
+      {layer2 && !isLoadingLayer2 && hasExtractedContent && (
+        <div className="rounded-xl border border-cyan-500/30 bg-[#0d0d0d]/85 backdrop-blur-sm p-4 sm:p-6">
+          <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+            <ImageIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Extracted from Scam Screenshot</span>
+            {screenshotName && (
+              <span className="truncate font-mono font-normal text-neutral-400">
+                ({screenshotName})
+              </span>
+            )}
+          </div>
+
+          <div className="mt-3 space-y-3">
+            {layer2.extractedUrl && (
+              <div className="rounded-lg border border-emerald-500/20 bg-[#050505]/90 px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-neutral-400">
+                  Detected Link Inside Image (Defanged for Safety)
+                </p>
+                <p className="mt-1 break-all font-mono text-xs text-cyan-300">
+                  {defangUrl(layer2.extractedUrl)}
+                </p>
+              </div>
+            )}
+
+            {layer2.extractedText && (
+              <div className="rounded-lg border border-emerald-500/15 bg-[#050505]/90 px-3.5 py-2.5">
+                <p className="text-[11px] font-medium text-neutral-400">
+                  Transcribed Message Content
+                </p>
+                <p className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-neutral-200">
+                  {layer2.extractedText}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Red Flags & Bilingual Explanations */}
       {layer2 && !isLoadingLayer2 && (
         <>
           {/* Red Flags */}
-          <div className="rounded-xl border border-slate-800 bg-slate-800/50 p-6 md:p-7">
-            <h3 className="font-display text-base font-semibold text-slate-100">
+          <div className="rounded-xl border border-emerald-500/25 bg-[#0d0d0d]/85 backdrop-blur-sm p-4 sm:p-6 md:p-7">
+            <h3 className="font-display text-base font-semibold text-neutral-100">
               {layer2.verdict === 'SAFE'
                 ? 'Verification Signals & Security Checks'
                 : 'Detected Technical & Psychological Red Flags'}
@@ -281,7 +394,7 @@ export function ResultsDashboard({
               {layer2.redFlags.map((flag, idx) => (
                 <li
                   key={idx}
-                  className="flex items-start gap-3 border-b border-slate-700/50 pb-3 text-sm leading-relaxed text-slate-200 last:border-b-0"
+                  className="flex min-w-0 items-start gap-3 border-b border-emerald-500/15 pb-3 text-sm leading-relaxed text-neutral-200 last:border-b-0"
                 >
                   <span
                     className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -293,7 +406,7 @@ export function ResultsDashboard({
                     }`}
                     aria-hidden="true"
                   />
-                  <span>{flag}</span>
+                  <span className="min-w-0 break-words">{flag}</span>
                 </li>
               ))}
             </ul>
@@ -302,7 +415,7 @@ export function ResultsDashboard({
           {/* Bilingual Explanations Side-by-Side (English + Sinhala) */}
           <div
             id="bilingual-guide"
-            className="rounded-xl border border-slate-800 bg-slate-800/50 p-6 md:p-8"
+            className="rounded-xl border border-emerald-500/25 bg-[#0d0d0d]/85 backdrop-blur-sm p-4 sm:p-6 md:p-8"
           >
             <div className="grid grid-cols-1 gap-8 lg:grid-cols-2">
               {/* English Column */}
@@ -312,44 +425,44 @@ export function ResultsDashboard({
                     <Globe className="h-4 w-4" aria-hidden="true" />
                     <span>English Analysis</span>
                   </div>
-                  <h3 className="mt-2 font-display text-lg font-semibold text-slate-100">
+                  <h3 className="mt-2 font-display text-lg font-semibold text-neutral-100">
                     What This Means
                   </h3>
-                  <p className="mt-2.5 text-sm leading-relaxed text-slate-200">
+                  <p className="mt-2.5 text-sm leading-relaxed text-neutral-200">
                     {layer2.explanationEn}
                   </p>
                 </div>
 
-                <div className="border-t border-slate-700/60 pt-4">
-                  <h4 className="text-xs font-semibold tracking-wide text-slate-300">
+                <div className="border-t border-emerald-500/15 pt-4">
+                  <h4 className="text-xs font-semibold tracking-wide text-neutral-300">
                     Recommended Action
                   </h4>
-                  <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                  <p className="mt-1.5 text-sm leading-relaxed text-neutral-300">
                     {layer2.adviceEn}
                   </p>
                 </div>
               </div>
 
               {/* Sinhala Column */}
-              <div className="flex flex-col justify-between space-y-5 border-t border-slate-700/60 pt-6 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
+              <div className="flex flex-col justify-between space-y-5 border-t border-emerald-500/15 pt-6 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
                 <div>
                   <div className="flex items-center gap-2 text-xs font-medium text-emerald-400">
                     <Globe className="h-4 w-4" aria-hidden="true" />
                     <span>සිංහල පැහැදිලි කිරීම (Sinhala)</span>
                   </div>
-                  <h3 className="mt-2 font-display text-lg font-semibold text-slate-100">
+                  <h3 className="mt-2 font-display text-lg font-semibold text-neutral-100">
                     මෙහි අර්ථය සහ අවදානම
                   </h3>
-                  <p className="mt-2.5 text-sm leading-loose text-slate-200">
+                  <p className="mt-2.5 text-sm leading-loose text-neutral-200">
                     {layer2.explanationSi}
                   </p>
                 </div>
 
-                <div className="border-t border-slate-700/60 pt-4">
-                  <h4 className="text-xs font-semibold text-slate-300">
+                <div className="border-t border-emerald-500/15 pt-4">
+                  <h4 className="text-xs font-semibold text-neutral-300">
                     ආරක්ෂිතව කටයුතු කළ යුතු ආකාරය
                   </h4>
-                  <p className="mt-1.5 text-sm leading-loose text-slate-300">
+                  <p className="mt-1.5 text-sm leading-loose text-neutral-300">
                     {layer2.adviceSi}
                   </p>
                 </div>
@@ -359,48 +472,132 @@ export function ResultsDashboard({
         </>
       )}
 
-      {/* Collapsible Layer 1 Technical Breakdown */}
+      {/* Collapsible Layer 1 Technical Breakdown + Redirect Tracer */}
       <div
         id="heuristics"
-        className="rounded-xl border border-slate-800 bg-slate-800/40"
+        className="rounded-xl border border-emerald-500/25 bg-[#0d0d0d]/85 backdrop-blur-sm"
       >
         <button
           type="button"
           onClick={() => setTechExpanded((prev) => !prev)}
           aria-expanded={techExpanded}
-          className="flex w-full items-center justify-between gap-4 px-6 py-4 text-left transition-colors hover:bg-slate-800/60"
+          className="flex w-full items-center justify-between gap-4 px-4 py-4 text-left transition-colors hover:bg-[#141414]/70 sm:px-6"
         >
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
             {layer1.isHttpOnly ? (
-              <LockOpen className="h-4 w-4 text-red-400" aria-hidden="true" />
+              <LockOpen className="h-4 w-4 shrink-0 text-red-400" aria-hidden="true" />
             ) : (
-              <Lock className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <Lock className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
             )}
-            <span className="font-display text-sm font-semibold text-slate-100">
+            <span className="font-display text-sm font-semibold text-neutral-100">
               Technical Breakdown
             </span>
-            <span className="text-xs text-slate-400">
-              Layer 1 Instant URL Heuristics ·{' '}
+            <span className="text-xs text-neutral-400">
+              Layer 1 Instant URL Heuristics
+              {redirectTrace?.redirected ? ' & Redirect Trace' : ''} ·{' '}
               <span
                 className={
                   flaggedCount > 0 ? 'font-medium text-amber-300' : 'font-medium text-emerald-300'
                 }
               >
-                {flaggedCount > 0
-                  ? `${flaggedCount} warning signal${flaggedCount === 1 ? '' : 's'} detected`
-                  : 'All 6 structural checks passed'}
+                {layer1.isScreenshotOnly
+                  ? 'Screenshot Vision Inspection'
+                  : flaggedCount > 0
+                    ? `${flaggedCount} warning signal${flaggedCount === 1 ? '' : 's'} detected`
+                    : 'All 6 structural checks passed'}
               </span>
             </span>
           </div>
           {techExpanded ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <ChevronUp className="h-4 w-4 shrink-0 text-neutral-400" aria-hidden="true" />
           ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
+            <ChevronDown className="h-4 w-4 shrink-0 text-neutral-400" aria-hidden="true" />
           )}
         </button>
 
         {techExpanded && (
-          <div className="border-t border-slate-800 px-6 py-5">
+          <div className="space-y-5 border-t border-emerald-500/20 px-4 py-5 sm:px-6">
+            {/* Redirect Path / Final Destination Box */}
+            {redirectTrace && (
+              <div
+                className={`rounded-lg border p-4 ${
+                  redirectTrace.blockedReason
+                    ? 'border-red-500/40 bg-red-950/20'
+                    : redirectTrace.redirected
+                      ? 'border-amber-500/40 bg-amber-950/15'
+                      : 'border-emerald-500/25 bg-[#050505]/90'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-neutral-100">
+                    <Route
+                      className={`h-4 w-4 shrink-0 ${
+                        redirectTrace.blockedReason
+                          ? 'text-red-400'
+                          : redirectTrace.redirected
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>Redirect Path / Final Destination</span>
+                  </div>
+                  <span
+                    className={`font-mono text-[11px] font-semibold ${
+                      redirectTrace.blockedReason
+                        ? 'text-red-300'
+                        : redirectTrace.redirected
+                          ? 'text-amber-300'
+                          : 'text-emerald-300'
+                    }`}
+                  >
+                    {redirectTrace.blockedReason
+                      ? 'UNSAFE REDIRECT BLOCKED'
+                      : redirectTrace.redirected
+                        ? `UNMASKED (${Math.max(1, redirectTrace.hops.length - 1)} HOP${redirectTrace.hops.length - 1 === 1 ? '' : 'S'})`
+                        : 'DIRECT DESTINATION'}
+                  </span>
+                </div>
+
+                <div className="mt-3 space-y-2">
+                  <div>
+                    <p className="text-[11px] text-neutral-400">
+                      Revealed Final Destination (Defanged):
+                    </p>
+                    <p className="mt-0.5 break-all font-mono text-xs text-emerald-300">
+                      {redirectTrace.defangedFinalUrl}
+                    </p>
+                  </div>
+
+                  {redirectTrace.hops.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <p className="text-[11px] text-neutral-400">Hop Trace:</p>
+                      <ol className="space-y-1">
+                        {redirectTrace.hops.map((hop, idx) => (
+                          <li
+                            key={`${hop.defangedUrl}-${idx}`}
+                            className="flex min-w-0 items-start gap-2 font-mono text-[11px] text-neutral-300"
+                          >
+                            <span className="shrink-0 text-neutral-500">#{idx + 1}</span>
+                            <span className="shrink-0 text-cyan-400">[{hop.statusCode}]</span>
+                            <ArrowRight
+                              className="mt-0.5 h-3 w-3 shrink-0 text-neutral-500"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 break-all">{hop.defangedUrl}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
+                  {redirectTrace.note && (
+                    <p className="text-xs text-neutral-400">{redirectTrace.note}</p>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {layer1.checks.map((check) => {
                 const badge = getHeuristicBadge(check.status);
@@ -408,12 +605,12 @@ export function ResultsDashboard({
                 return (
                   <div
                     key={check.id}
-                    className="flex flex-col justify-between border-b border-slate-800/80 pb-4 last:border-b-0"
+                    className="flex min-w-0 flex-col justify-between border-b border-emerald-500/15 pb-4 last:border-b-0"
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-xs font-medium text-slate-400">{check.label}</p>
-                        <p className="mt-1 font-mono text-sm font-medium text-slate-100 break-all">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-medium text-neutral-400">{check.label}</p>
+                        <p className="mt-1 font-mono text-sm font-medium text-neutral-100 break-all">
                           {check.value}
                         </p>
                       </div>
@@ -422,7 +619,7 @@ export function ResultsDashboard({
                         <span>{badge.label}</span>
                       </div>
                     </div>
-                    <p className="mt-2 text-xs leading-relaxed text-slate-400">{check.detail}</p>
+                    <p className="mt-2 text-xs leading-relaxed text-neutral-400">{check.detail}</p>
                   </div>
                 );
               })}
@@ -433,3 +630,4 @@ export function ResultsDashboard({
     </section>
   );
 }
+

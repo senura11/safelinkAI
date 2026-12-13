@@ -190,42 +190,42 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="qr-modal-title"
     >
-      <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
-        <div className="flex items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="w-full max-w-lg rounded-xl border border-emerald-500/25 bg-[#0d0d0d] p-6 shadow-2xl">
+        <div className="flex items-center justify-between gap-4 border-b border-emerald-500/20 pb-4">
           <div className="flex items-center gap-2.5">
-            <QrCode className="h-5 w-5 text-cyan-400" aria-hidden="true" />
-            <h2 id="qr-modal-title" className="font-display text-lg font-semibold text-slate-100">
+            <QrCode className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+            <h2 id="qr-modal-title" className="font-display text-lg font-semibold text-neutral-100">
               QR Code URL Extractor
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-2 focus-visible:outline-cyan-400"
+            className="rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100 focus-visible:outline-2 focus-visible:outline-emerald-400"
             aria-label="Close QR extractor"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <p className="mt-4 text-sm text-slate-300">
+        <p className="mt-4 text-sm text-neutral-300">
           Inspect QR codes safely offline in your browser. Extracted links are never opened automatically.
         </p>
 
         {/* Mode Segmented Switch */}
-        <div className="mt-4 grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
+        <div className="mt-4 grid grid-cols-2 gap-1 rounded-lg border border-emerald-500/20 bg-[#050505] p-1">
           <button
             type="button"
             onClick={() => setMode('upload')}
             className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
               mode === 'upload'
-                ? 'bg-slate-800 text-cyan-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'text-neutral-400 hover:text-neutral-200'
             }`}
           >
             <ImageUp className="h-4 w-4" aria-hidden="true" />
@@ -236,8 +236,8 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
             onClick={() => setMode('camera')}
             className={`flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
               mode === 'camera'
-                ? 'bg-slate-800 text-cyan-300'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'text-neutral-400 hover:text-neutral-200'
             }`}
           >
             <Camera className="h-4 w-4" aria-hidden="true" />
@@ -251,13 +251,13 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
               onDragOver={(e) => e.preventDefault()}
               onDrop={handleDrop}
               onClick={() => fileInputRef.current?.click()}
-              className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-slate-700 bg-slate-950/60 px-6 py-10 text-center transition-colors hover:border-cyan-500/60 hover:bg-slate-950"
+              className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-emerald-500/30 bg-[#050505]/80 px-6 py-10 text-center transition-colors hover:border-emerald-400/60 hover:bg-[#050505]"
             >
-              <ImageUp className="h-8 w-8 text-cyan-400" aria-hidden="true" />
-              <p className="mt-3 text-sm font-medium text-slate-200">
+              <ImageUp className="h-8 w-8 text-emerald-400" aria-hidden="true" />
+              <p className="mt-3 text-sm font-medium text-neutral-200">
                 Drop a QR code screenshot here or click to browse
               </p>
-              <p className="mt-1 text-xs text-slate-400">
+              <p className="mt-1 text-xs text-neutral-400">
                 PNG, JPG, or WebP decoded locally on your device
               </p>
               <input
@@ -269,8 +269,8 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
               />
             </div>
           ) : (
-            <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
-              <div className="relative aspect-video w-full bg-slate-950">
+            <div className="overflow-hidden rounded-lg border border-emerald-500/20 bg-[#050505]">
+              <div className="relative aspect-video w-full bg-[#050505]">
                 <video
                   ref={videoRef}
                   playsInline
@@ -279,7 +279,7 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
                 />
                 <canvas ref={canvasRef} className="hidden" />
                 {!cameraActive && !error && (
-                  <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">
+                  <div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-400">
                     Starting camera preview...
                   </div>
                 )}
@@ -301,7 +301,7 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
               <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Extracted QR Content</span>
             </div>
-            <p className="mt-2 break-all rounded-md bg-slate-950/80 px-3 py-2 font-mono text-xs text-slate-200">
+            <p className="mt-2 break-all rounded-md bg-[#050505]/90 px-3 py-2 font-mono text-xs text-neutral-200">
               {decodedText}
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-end gap-2.5">
@@ -311,7 +311,7 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
                   onExtractUrl(decodedText, false);
                   onClose();
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-700 whitespace-nowrap"
+                className="rounded-lg border border-emerald-500/25 bg-[#050505] px-3.5 py-2 text-xs font-medium text-neutral-200 transition-colors hover:bg-[#141414] whitespace-nowrap"
               >
                 Load into Input
               </button>
@@ -321,7 +321,7 @@ export function QrScannerModal({ isOpen, onClose, onExtractUrl }: QrScannerModal
                   onExtractUrl(decodedText, true);
                   onClose();
                 }}
-                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-neutral-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
               >
                 Load &amp; Scan Now
               </button>

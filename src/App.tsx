@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Clock,
@@ -7,7 +7,10 @@ import {
   Link2,
   ShieldCheck,
 } from 'lucide-react';
+import { AboutDeveloperModal } from './components/AboutDeveloperModal';
+import { BootSplashScreen } from './components/BootSplashScreen';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { MatrixRainBackground } from './components/MatrixRainBackground';
 import { QrScannerModal } from './components/QrScannerModal';
 import { ResultsDashboard } from './components/ResultsDashboard';
 import { ScannerForm } from './components/ScannerForm';
@@ -17,7 +20,11 @@ import type {
   SamplePreset,
   ScanRecord,
 } from './types/scanner';
-import { runLayer1Heuristics, validateUrlInput } from './utils/heuristics';
+import {
+  createScreenshotOnlyLayer1,
+  runLayer1Heuristics,
+  validateUrlInput,
+} from './utils/heuristics';
 import {
   clearScanHistory,
   deleteScanRecord,
@@ -25,11 +32,30 @@ import {
   saveScanRecord,
 } from './utils/historyStorage';
 
+interface UploadedScreenshot {
+  base64: string;
+  mimeType: string;
+  name: string;
+  previewUrl: string;
+  sizeBytes: number;
+}
+
+const ALLOWED_SCREENSHOT_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+const MAX_SCREENSHOT_BYTES = 6 * 1024 * 1024;
+
 export default function App() {
   const [urlInput, setUrlInput] = useState('');
   const [messageInput, setMessageInput] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [canPrependProtocol, setCanPrependProtocol] = useState(false);
+
+  const [screenshot, setScreenshot] = useState<UploadedScreenshot | null>(null);
+  const [screenshotError, setScreenshotError] = useState<string | null>(null);
 
   const [isScanning, setIsScanning] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -37,40 +63,68 @@ export default function App() {
   const [activeLayer1, setActiveLayer1] = useState<Layer1Result | null>(null);
   const [activeLayer2, setActiveLayer2] = useState<Layer2Result | null>(null);
   const [activeTimestamp, setActiveTimestamp] = useState<string | undefined>(undefined);
+  const [activeScreenshotName, setActiveScreenshotName] = useState<string | undefined>(undefined);
 
+  const [showBootSplash, setShowBootSplash] = useState(true);
   const [history, setHistory] = useState<ScanRecord[]>([]);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [isAboutOpen, setIsAboutOpen] = useState(false);
+
+  const handleBootComplete = useCallback(() => {
+    setShowBootSplash(false);
+  }, []);
 
   useEffect(() => {
     setHistory(loadScanHistory());
   }, []);
 
-  const executeScan = async (targetUrl: string, targetMessage: string) => {
-    const validation = validateUrlInput(targetUrl);
-    if (!validation.valid) {
-      setValidationError(validation.error || 'Please enter a valid URL.');
-      setCanPrependProtocol(Boolean(validation.canPrependProtocol));
+  const executeScan = async (
+    targetUrl: string,
+    targetMessage: string,
+    includeScreenshot = true
+  ) => {
+    const trimmedUrl = targetUrl.trim();
+    const attachedScreenshot = includeScreenshot ? screenshot : null;
+
+    if (!trimmedUrl && !attachedScreenshot) {
+      setValidationError('Paste a URL or upload a scam screenshot before scanning.');
+      setCanPrependProtocol(false);
       return;
+    }
+
+    let layer1: Layer1Result;
+    if (trimmedUrl) {
+      const validation = validateUrlInput(trimmedUrl);
+      if (!validation.valid) {
+        setValidationError(validation.error || 'Please enter a valid URL.');
+        setCanPrependProtocol(Boolean(validation.canPrependProtocol));
+        return;
+      }
+      layer1 = runLayer1Heuristics(trimmedUrl);
+    } else {
+      layer1 = createScreenshotOnlyLayer1(attachedScreenshot?.name);
     }
 
     setValidationError(null);
     setCanPrependProtocol(false);
     setApiError(null);
 
-    const layer1 = runLayer1Heuristics(targetUrl);
     setActiveLayer1(layer1);
     setActiveLayer2(null);
     setActiveTimestamp(undefined);
+    setActiveScreenshotName(attachedScreenshot?.name);
     setIsScanning(true);
 
     try {
-      const response = await fetch('/api/scan', {
+      const response = await fetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url: layer1.normalizedUrl,
+          url: trimmedUrl ? layer1.normalizedUrl : '',
           message: targetMessage.trim(),
+          imageBase64: attachedScreenshot ? attachedScreenshot.base64 : undefined,
+          imageMimeType: attachedScreenshot ? attachedScreenshot.mimeType : undefined,
           layer1: {
             protocol: layer1.protocol,
             hostname: layer1.hostname,
@@ -88,9 +142,28 @@ export default function App() {
         }),
       });
 
+      const contentType = response.headers.get('content-type');
+      if (!contentType || !contentType.includes('application/json')) {
+        const textSnippet = await response.text();
+        throw new Error(
+          response.status === 404
+            ? 'API endpoint /api/analyze was not found. Please restart the server.'
+            : `Server returned non-JSON response (${response.status}): ${textSnippet.slice(0, 100)}`
+        );
+      }
+
       const payload = (await response.json()) as Layer2Result & { error?: string };
       if (!response.ok) {
         throw new Error(payload.error || 'Threat analysis failed. Please try again.');
+      }
+
+      let finalLayer1 = layer1;
+      if (layer1.isScreenshotOnly && payload.extractedUrl) {
+        const extractedCheck = validateUrlInput(payload.extractedUrl);
+        if (extractedCheck.valid) {
+          finalLayer1 = runLayer1Heuristics(payload.extractedUrl);
+          setActiveLayer1(finalLayer1);
+        }
       }
 
       const timestamp = new Date().toISOString();
@@ -100,9 +173,10 @@ export default function App() {
       const record: ScanRecord = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp,
-        url: layer1.normalizedUrl,
+        url: finalLayer1.normalizedUrl || `Screenshot: ${attachedScreenshot?.name ?? 'Image'}`,
         message: targetMessage.trim(),
-        layer1,
+        screenshotName: attachedScreenshot?.name,
+        layer1: finalLayer1,
         layer2: payload,
       };
       setHistory(saveScanRecord(record));
@@ -120,7 +194,7 @@ export default function App() {
 
   const handleFormSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    void executeScan(urlInput, messageInput);
+    void executeScan(urlInput, messageInput, true);
   };
 
   const handleUrlChange = (value: string) => {
@@ -139,12 +213,56 @@ export default function App() {
     setCanPrependProtocol(false);
   };
 
+  const handleScreenshotSelect = (file: File) => {
+    setScreenshotError(null);
+    const mimeType = file.type.toLowerCase();
+    if (!ALLOWED_SCREENSHOT_TYPES.has(mimeType)) {
+      setScreenshotError('Unsupported file format. Please upload a PNG, JPG, WebP, or GIF image.');
+      return;
+    }
+    if (file.size > MAX_SCREENSHOT_BYTES) {
+      setScreenshotError('Screenshot file is too large. Maximum size is 6 MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) {
+        setScreenshotError('Could not read the selected image file.');
+        return;
+      }
+      const cleanBase64 = dataUrl.slice(commaIdx + 1);
+      setScreenshot({
+        base64: cleanBase64,
+        mimeType,
+        name: file.name,
+        previewUrl: dataUrl,
+        sizeBytes: file.size,
+      });
+      setValidationError(null);
+      setCanPrependProtocol(false);
+    };
+    reader.onerror = () => {
+      setScreenshotError('Failed to read the selected screenshot.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearScreenshot = () => {
+    setScreenshot(null);
+    setScreenshotError(null);
+  };
+
   const handleSelectSample = (preset: SamplePreset) => {
     setUrlInput(preset.url);
     setMessageInput(preset.message);
+    setScreenshot(null);
+    setScreenshotError(null);
     setValidationError(null);
     setCanPrependProtocol(false);
-    void executeScan(preset.url, preset.message);
+    void executeScan(preset.url, preset.message, false);
   };
 
   const handleExtractQrUrl = (extractedUrl: string, autoScan: boolean) => {
@@ -152,41 +270,50 @@ export default function App() {
     setValidationError(null);
     setCanPrependProtocol(false);
     if (autoScan) {
-      void executeScan(extractedUrl, messageInput);
+      void executeScan(extractedUrl, messageInput, false);
     }
   };
 
   const handleClearAll = () => {
     setUrlInput('');
     setMessageInput('');
+    setScreenshot(null);
+    setScreenshotError(null);
     setValidationError(null);
     setCanPrependProtocol(false);
     setApiError(null);
     setActiveLayer1(null);
     setActiveLayer2(null);
     setActiveTimestamp(undefined);
+    setActiveScreenshotName(undefined);
   };
 
   const handleSelectHistoryRecord = (record: ScanRecord) => {
-    setUrlInput(record.url);
+    setUrlInput(record.layer1.isScreenshotOnly ? '' : record.url);
     setMessageInput(record.message);
+    setScreenshot(null);
+    setScreenshotError(null);
     setValidationError(null);
     setCanPrependProtocol(false);
     setApiError(null);
     setActiveLayer1(record.layer1);
     setActiveLayer2(record.layer2);
     setActiveTimestamp(record.timestamp);
+    setActiveScreenshotName(record.screenshotName);
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col">
+    <div className="relative min-h-screen overflow-x-clip bg-[#050505] text-neutral-100 flex flex-col">
+      {showBootSplash && <BootSplashScreen onComplete={handleBootComplete} />}
+      <MatrixRainBackground />
+
       {/* Clean 3-Zone Top Navigation Bar */}
-      <header className="border-b border-slate-800 bg-slate-900/95">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-4">
+      <header className="relative z-10 border-b border-emerald-500/20 bg-[#050505]/80 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:gap-8 sm:px-6">
           {/* Zone 1: Brand Wordmark */}
           <a
             href="#scanner"
-            className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 font-display text-base font-bold tracking-tight text-neutral-100 whitespace-nowrap shrink-0 sm:gap-2.5 sm:text-lg"
           >
             <ShieldCheck className="h-5 w-5 text-emerald-400" aria-hidden="true" />
             <span>SafeLink AI</span>
@@ -195,51 +322,68 @@ export default function App() {
           {/* Zone 2: Concise Single-Line Links */}
           <nav
             aria-label="Primary Navigation"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-neutral-300"
           >
             <a
               href="#scanner"
-              className="transition-colors hover:text-cyan-300 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-emerald-400 whitespace-nowrap shrink-0"
             >
               Link Scanner
             </a>
             <a
               href="#how-it-works"
-              className="transition-colors hover:text-cyan-300 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-emerald-400 whitespace-nowrap shrink-0"
             >
               Detection Layers
             </a>
             <a
               href="#bilingual-guide"
-              className="transition-colors hover:text-cyan-300 whitespace-nowrap shrink-0"
+              className="transition-colors hover:text-emerald-400 whitespace-nowrap shrink-0"
             >
               Bilingual Guide
             </a>
+            <button
+              type="button"
+              onClick={() => setIsAboutOpen(true)}
+              className="transition-colors hover:text-emerald-400 whitespace-nowrap shrink-0"
+            >
+              About Developer
+            </button>
           </nav>
 
-          {/* Zone 3: 1 Primary Action (History Drawer Trigger) */}
-          <button
-            type="button"
-            onClick={() => setIsHistoryOpen(true)}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/50 hover:bg-slate-800 whitespace-nowrap shrink-0"
-          >
-            <Clock className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-            <span>History</span>
-            <span className="font-mono text-cyan-300 tabular-nums">({history.length})</span>
-          </button>
+          {/* Zone 3: Primary Action (+ mobile About access) */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsAboutOpen(true)}
+              className="md:hidden px-2.5 py-2 text-xs font-medium text-neutral-300 transition-colors hover:text-emerald-400 whitespace-nowrap shrink-0"
+            >
+              About
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsHistoryOpen(true)}
+              className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-[#0d0d0d]/90 px-3.5 py-2 text-xs font-medium text-neutral-200 transition-colors hover:border-emerald-400/60 hover:bg-[#141414] whitespace-nowrap shrink-0"
+            >
+              <Clock className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              <span>History</span>
+              <span className="font-mono text-emerald-400 tabular-nums">({history.length})</span>
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Workspace */}
-      <main className="mx-auto w-full max-w-5xl flex-1 px-6 py-10 space-y-8">
+      <main className="relative z-10 mx-auto w-full max-w-5xl flex-1 px-4 py-8 space-y-6 sm:px-6 sm:py-10 sm:space-y-8">
         {/* Hero Title & Subtitle */}
         <div className="max-w-3xl space-y-3">
-          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-50 sm:text-4xl text-balance">
+          <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl text-balance">
             SafeLink AI - Phishing &amp; Scam Detector
           </h1>
-          <p className="text-base leading-relaxed text-slate-300">
-            Inspect suspicious links, SMS alerts, WhatsApp messages, and QR codes before you click.
-            Combines instant URL heuristics with AI threat analysis in English and සිංහල.
+          <p className="text-base leading-relaxed text-neutral-300">
+            Inspect suspicious links, scam screenshots, SMS alerts, WhatsApp messages, and QR codes
+            before you click. Combines instant URL heuristics, redirect unmasking, and AI threat
+            analysis in English and සිංහල.
           </p>
         </div>
 
@@ -250,9 +394,13 @@ export default function App() {
           isScanning={isScanning}
           validationError={validationError}
           canPrependProtocol={canPrependProtocol}
+          screenshot={screenshot}
+          screenshotError={screenshotError}
           onUrlChange={handleUrlChange}
           onMessageChange={setMessageInput}
           onPrependProtocol={handlePrependProtocol}
+          onScreenshotSelect={handleScreenshotSelect}
+          onClearScreenshot={handleClearScreenshot}
           onScan={handleFormSubmit}
           onSelectSample={handleSelectSample}
           onOpenQrModal={() => setIsQrModalOpen(true)}
@@ -263,19 +411,19 @@ export default function App() {
         {apiError && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-500/40 bg-red-950/30 p-5 text-sm text-red-200"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-red-500/40 bg-[#0d0d0d]/90 backdrop-blur-sm p-4 sm:p-5 text-sm text-red-200"
           >
-            <div className="flex items-start gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
               <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-400" aria-hidden="true" />
-              <div>
+              <div className="min-w-0 flex-1">
                 <p className="font-semibold text-red-100">AI Analysis Error</p>
-                <p className="mt-1 text-red-200/90">{apiError}</p>
+                <p className="mt-1 break-words [overflow-wrap:anywhere] text-red-200/90">{apiError}</p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => handleFormSubmit()}
-              className="rounded-lg border border-red-400/40 bg-red-950/60 px-3.5 py-2 text-xs font-medium text-red-100 transition-colors hover:bg-red-900/60 whitespace-nowrap"
+              className="rounded-lg border border-red-500/40 bg-[#050505]/90 px-3.5 py-2 text-xs font-medium text-red-100 transition-colors hover:bg-red-950/60 whitespace-nowrap"
             >
               Retry Scan
             </button>
@@ -289,6 +437,7 @@ export default function App() {
             layer2={activeLayer2}
             isLoadingLayer2={isScanning}
             scannedAt={activeTimestamp}
+            screenshotName={activeScreenshotName}
           />
         )}
 
@@ -296,41 +445,41 @@ export default function App() {
         <section
           id="how-it-works"
           aria-label="How Dual-Layer Detection Works"
-          className="border-t border-slate-800 pt-8"
+          className="rounded-xl border border-emerald-500/20 bg-[#0d0d0d]/80 backdrop-blur-sm p-5 sm:p-6 md:p-7"
         >
-          <h2 className="font-display text-lg font-semibold text-slate-100">
+          <h2 className="font-display text-lg font-semibold text-neutral-100">
             How Dual-Layer Protection Works
           </h2>
           <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-3">
-            <div className="space-y-2 border-b border-slate-800 pb-5 md:border-b-0 md:pb-0">
+            <div className="space-y-2 border-b border-emerald-500/15 pb-5 md:border-b-0 md:pb-0">
               <div className="flex items-center gap-2 text-sm font-semibold text-cyan-300">
                 <Link2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Layer 1: Instant URL Heuristics</span>
               </div>
-              <p className="text-sm leading-relaxed text-slate-400">
-                Checks unencrypted <span className="font-mono text-slate-300">http://</span> links,
-                raw IP hosts, <span className="font-mono text-slate-300">@</span> masking tricks,
+              <p className="text-sm leading-relaxed text-neutral-400">
+                Checks unencrypted <span className="font-mono text-neutral-200">http://</span> links,
+                raw IP hosts, <span className="font-mono text-neutral-200">@</span> masking tricks,
                 deep subdomains, URL shorteners, and high-abuse TLDs immediately in your browser.
               </p>
             </div>
 
-            <div className="space-y-2 border-b border-slate-800 pb-5 md:border-b-0 md:pb-0">
-              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-300">
+            <div className="space-y-2 border-b border-emerald-500/15 pb-5 md:border-b-0 md:pb-0">
+              <div className="flex items-center gap-2 text-sm font-semibold text-emerald-400">
                 <Cpu className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Layer 2: AI Scam Analyst</span>
               </div>
-              <p className="text-sm leading-relaxed text-slate-400">
+              <p className="text-sm leading-relaxed text-neutral-400">
                 Evaluates brand lookalikes, fake Sri Lankan &amp; global bank alerts, courier
                 customs-fee traps, and urgency language to assign an objective 0–100 risk score.
               </p>
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
-                <Globe className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+              <div className="flex items-center gap-2 text-sm font-semibold text-neutral-200">
+                <Globe className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
                 <span>Bilingual Family Protection</span>
               </div>
-              <p className="text-sm leading-relaxed text-slate-400">
+              <p className="text-sm leading-relaxed text-neutral-400">
                 Delivers plain-language English &amp; Sinhala (සිංහල) advice together, plus
                 defanged links and ready-to-forward WhatsApp warnings to protect family members.
               </p>
@@ -339,13 +488,18 @@ export default function App() {
         </section>
       </main>
 
-      {/* Quiet Footer */}
-      <footer className="border-t border-slate-800/80 bg-slate-900">
-        <div className="mx-auto flex max-w-5xl flex-col items-start justify-between gap-2 px-6 py-5 text-xs text-slate-400 sm:flex-row sm:items-center">
-          <span>SafeLink AI · Dual-Layer Phishing &amp; Scam Inspection</span>
+      {/* Quiet Developer Credit Footer */}
+      <footer className="relative z-10 border-t border-emerald-500/20 bg-[#050505]/85 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-5xl flex-col items-start justify-between gap-2 px-4 py-5 text-xs text-neutral-400 sm:flex-row sm:items-center sm:px-6">
+          <span className="text-neutral-300">
+            Engineered &amp; Owned by Senupama | SafeLink AI Threat Intelligence © 2026
+          </span>
           <span>Never share OTP codes, PINs, or card CVVs through unverified links.</span>
         </div>
       </footer>
+
+      {/* About Developer Modal */}
+      <AboutDeveloperModal isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
 
       {/* QR Code Scanner Modal */}
       <QrScannerModal

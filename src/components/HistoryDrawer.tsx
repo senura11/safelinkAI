@@ -60,24 +60,24 @@ export function HistoryDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="history-drawer-title"
     >
-      <div className="flex h-full w-full max-w-md flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
+      <div className="flex h-full w-full max-w-md flex-col border-l border-emerald-500/25 bg-[#0d0d0d] shadow-2xl">
         {/* Drawer Header */}
-        <div className="flex items-center justify-between gap-4 border-b border-slate-800 px-6 py-4">
+        <div className="flex items-center justify-between gap-4 border-b border-emerald-500/20 px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <Clock className="h-5 w-5 text-cyan-400" aria-hidden="true" />
-            <h2 id="history-drawer-title" className="font-display text-lg font-semibold text-slate-100">
+            <Clock className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+            <h2 id="history-drawer-title" className="font-display text-lg font-semibold text-neutral-100">
               Recent Scan History
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-lg p-1.5 text-neutral-400 transition-colors hover:bg-neutral-800 hover:text-neutral-100"
             aria-label="Close scan history"
           >
             <X className="h-5 w-5" />
@@ -85,10 +85,10 @@ export function HistoryDrawer({
         </div>
 
         {/* Search & Filter Toolbar */}
-        <div className="space-y-3 border-b border-slate-800 px-6 py-4">
+        <div className="space-y-3 border-b border-emerald-500/20 px-6 py-4">
           <div className="relative">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500"
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-neutral-500"
               aria-hidden="true"
             />
             <input
@@ -96,11 +96,11 @@ export function HistoryDrawer({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Filter by domain or category..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pr-3 pl-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-lg border border-emerald-500/25 bg-[#050505] py-2 pr-3 pl-9 text-xs text-neutral-100 placeholder:text-neutral-500 focus:border-emerald-400 focus:outline-none"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-emerald-500/20 bg-[#050505] p-1">
             {(
               [
                 { id: 'ALL', label: 'All' },
@@ -115,8 +115,8 @@ export function HistoryDrawer({
                 onClick={() => setVerdictFilter(tab.id)}
                 className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                   verdictFilter === tab.id
-                    ? 'bg-slate-800 text-cyan-300'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'text-neutral-400 hover:text-neutral-200'
                 }`}
               >
                 {tab.label}
@@ -129,18 +129,18 @@ export function HistoryDrawer({
         <div className="flex-1 overflow-y-auto px-6 py-4">
           {history.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center py-12 text-center">
-              <Clock className="h-8 w-8 text-slate-600" aria-hidden="true" />
-              <p className="mt-3 text-sm font-medium text-slate-300">No scans recorded yet</p>
-              <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
+              <Clock className="h-8 w-8 text-neutral-600" aria-hidden="true" />
+              <p className="mt-3 text-sm font-medium text-neutral-300">No scans recorded yet</p>
+              <p className="mt-1 max-w-xs text-xs leading-relaxed text-neutral-500">
                 Checked links and risk verdicts are stored privately in your browser so you can review them later.
               </p>
             </div>
           ) : filteredHistory.length === 0 ? (
-            <div className="py-12 text-center text-sm text-slate-400">
+            <div className="py-12 text-center text-sm text-neutral-400">
               No saved scans match your current filter.
             </div>
           ) : (
-            <ul className="divide-y divide-slate-800">
+            <ul className="divide-y divide-emerald-500/15">
               {filteredHistory.map((item) => {
                 const { cls, Icon } = getStatusMeta(item.layer2.verdict);
                 return (
@@ -159,19 +159,19 @@ export function HistoryDrawer({
                           <span className={`text-xs font-semibold ${cls}`}>
                             {item.layer2.verdict}
                           </span>
-                          <span className="text-slate-600" aria-hidden="true">
+                          <span className="text-neutral-600" aria-hidden="true">
                             ·
                           </span>
-                          <span className="font-mono text-xs font-semibold tabular-nums text-slate-300">
+                          <span className="font-mono text-xs font-semibold tabular-nums text-neutral-300">
                             {item.layer2.riskScore}/100
                           </span>
                         </div>
 
-                        <p className="mt-1.5 truncate font-mono text-xs text-slate-200 group-hover:text-cyan-300 transition-colors">
+                        <p className="mt-1.5 truncate font-mono text-xs text-neutral-200 group-hover:text-emerald-300 transition-colors">
                           {item.layer1.defangedUrl}
                         </p>
 
-                        <p className="mt-1 text-xs text-slate-400">
+                        <p className="mt-1 text-xs text-neutral-400">
                           {item.layer2.scamCategory} ·{' '}
                           <span className="tabular-nums">
                             {new Date(item.timestamp).toLocaleString([], {
@@ -187,7 +187,7 @@ export function HistoryDrawer({
                       <button
                         type="button"
                         onClick={() => onDeleteRecord(item.id)}
-                        className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-800 hover:text-red-400"
+                        className="rounded-md p-1.5 text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-red-400"
                         aria-label="Delete scan from history"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -202,8 +202,8 @@ export function HistoryDrawer({
 
         {/* Drawer Footer */}
         {history.length > 0 && (
-          <div className="flex items-center justify-between border-t border-slate-800 px-6 py-3.5">
-            <span className="text-xs text-slate-400 tabular-nums">
+          <div className="flex items-center justify-between border-t border-emerald-500/20 px-6 py-3.5">
+            <span className="text-xs text-neutral-400 tabular-nums">
               {history.length} saved scan{history.length === 1 ? '' : 's'}
             </span>
             <button

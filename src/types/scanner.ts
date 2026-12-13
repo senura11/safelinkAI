@@ -23,6 +23,23 @@ export interface Layer1Result {
   hasExcessiveSubdomains: boolean;
   checks: HeuristicCheckItem[];
   flagsTriggered: string[];
+  isScreenshotOnly?: boolean;
+}
+
+export interface RedirectHop {
+  url: string;
+  defangedUrl: string;
+  statusCode: number;
+}
+
+export interface RedirectTraceResult {
+  initialUrl: string;
+  finalUrl: string;
+  defangedFinalUrl: string;
+  redirected: boolean;
+  hops: RedirectHop[];
+  note?: string;
+  blockedReason?: string;
 }
 
 export type VerdictLevel = 'SAFE' | 'SUSPICIOUS' | 'HIGH RISK / PHISHING';
@@ -37,6 +54,9 @@ export interface Layer2Result {
   explanationSi: string;
   adviceSi: string;
   whatsappWarning: string;
+  extractedText?: string;
+  extractedUrl?: string;
+  redirectTrace?: RedirectTraceResult;
 }
 
 export interface ScanRecord {
@@ -44,6 +64,7 @@ export interface ScanRecord {
   timestamp: string;
   url: string;
   message: string;
+  screenshotName?: string;
   layer1: Layer1Result;
   layer2: Layer2Result;
 }
