@@ -521,7 +521,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     };
   }
 
-  const apiKey = context.env.GEMINI_API_KEY;
+  const apiKey = context.env?.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     return jsonResponse(
       {
