@@ -20,6 +20,7 @@ import type {
   SamplePreset,
   ScanRecord,
 } from './types/scanner';
+import { runClientFallbackAnalysis } from './utils/clientFallback';
 import {
   createScreenshotOnlyLayer1,
   runLayer1Heuristics,
@@ -117,44 +118,67 @@ export default function App() {
     setIsScanning(true);
 
     try {
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: trimmedUrl ? layer1.normalizedUrl : '',
-          message: targetMessage.trim(),
-          imageBase64: attachedScreenshot ? attachedScreenshot.base64 : undefined,
-          imageMimeType: attachedScreenshot ? attachedScreenshot.mimeType : undefined,
-          layer1: {
-            protocol: layer1.protocol,
-            hostname: layer1.hostname,
-            tld: layer1.tld,
-            subdomainCount: layer1.subdomainCount,
-            hasRawIp: layer1.hasRawIp,
-            hasAtSymbol: layer1.hasAtSymbol,
-            isSuspiciousTld: layer1.isSuspiciousTld,
-            isUrlShortener: layer1.isUrlShortener,
-            isHttpOnly: layer1.isHttpOnly,
-            hasExcessiveSubdomains: layer1.hasExcessiveSubdomains,
-            flagsTriggered: layer1.flagsTriggered,
-            defangedUrl: layer1.defangedUrl,
-          },
-        }),
-      });
+      let payload: (Layer2Result & { error?: string }) | null = null;
+      let shouldUsePreviewFallback = false;
 
-      const contentType = response.headers.get('content-type');
-      if (!contentType || !contentType.includes('application/json')) {
-        const textSnippet = await response.text();
-        throw new Error(
-          response.status === 404
-            ? 'API endpoint /api/analyze was not found. Please restart the server.'
-            : `Server returned non-JSON response (${response.status}): ${textSnippet.slice(0, 100)}`
-        );
+      try {
+        const response = await fetch('/api/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: trimmedUrl ? layer1.normalizedUrl : '',
+            message: targetMessage.trim(),
+            imageBase64: attachedScreenshot ? attachedScreenshot.base64 : undefined,
+            imageMimeType: attachedScreenshot ? attachedScreenshot.mimeType : undefined,
+            layer1: {
+              protocol: layer1.protocol,
+              hostname: layer1.hostname,
+              tld: layer1.tld,
+              subdomainCount: layer1.subdomainCount,
+              hasRawIp: layer1.hasRawIp,
+              hasAtSymbol: layer1.hasAtSymbol,
+              isSuspiciousTld: layer1.isSuspiciousTld,
+              isUrlShortener: layer1.isUrlShortener,
+              isHttpOnly: layer1.isHttpOnly,
+              hasExcessiveSubdomains: layer1.hasExcessiveSubdomains,
+              flagsTriggered: layer1.flagsTriggered,
+              defangedUrl: layer1.defangedUrl,
+            },
+          }),
+        });
+
+        const contentType = response.headers.get('content-type');
+        const isMissingApiEndpoint =
+          response.status === 404 ||
+          response.status === 405 ||
+          !contentType ||
+          !contentType.includes('application/json');
+
+        if (isMissingApiEndpoint) {
+          shouldUsePreviewFallback = true;
+        } else {
+          const parsedPayload = (await response.json()) as Layer2Result & { error?: string };
+          if (!response.ok) {
+            throw new Error(parsedPayload.error || 'Threat analysis failed. Please try again.');
+          }
+          payload = parsedPayload;
+        }
+      } catch (fetchErr) {
+        // Network failures (e.g., static preview with no backend route) fall back to local analysis
+        if (fetchErr instanceof TypeError) {
+          shouldUsePreviewFallback = true;
+        } else {
+          throw fetchErr;
+        }
       }
 
-      const payload = (await response.json()) as Layer2Result & { error?: string };
-      if (!response.ok) {
-        throw new Error(payload.error || 'Threat analysis failed. Please try again.');
+      if (shouldUsePreviewFallback || !payload) {
+        payload = runClientFallbackAnalysis({
+          url: trimmedUrl ? layer1.normalizedUrl : '',
+          message: targetMessage.trim(),
+          layer1,
+          hasScreenshot: Boolean(attachedScreenshot),
+        });
       }
 
       let finalLayer1 = layer1;
