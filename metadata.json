@@ -1,0 +1,6 @@
+{
+  "name": "SafeLink AI - Phishing & Scam Detector",
+  "description": "Dual-layer phishing link and scam message analyzer with instant URL heuristics, Gemini AI threat analysis, bilingual English and Sinhala safety guidance, and QR code link extraction.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
