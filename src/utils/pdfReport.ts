@@ -320,8 +320,42 @@ export async function downloadSecurityReportPdf({
 
   y += 14;
 
-  // Layer 1 Heuristics Summary
-  drawSectionHeading('Technical Heuristic Checks');
+  // Layer 1 Heuristics & Technical Forensics Summary
+  drawSectionHeading('Technical Forensics & Domain Age (RDAP)');
+
+  if (layer1.domainAge) {
+    const rdap = layer1.domainAge;
+    const rdapColor =
+      rdap.status === 'CRITICAL'
+        ? '#b91c1c'
+        : rdap.status === 'WARNING'
+          ? '#b45309'
+          : rdap.status === 'TRUSTED'
+            ? '#047857'
+            : '#475569';
+
+    drawParagraph(
+      `Domain Age (Live RDAP): ${rdap.formattedAge}   |   Status: ${rdap.badgeLabel}`,
+      '700 17px "JetBrains Mono", monospace',
+      rdapColor,
+      26
+    );
+    drawParagraph(
+      `Root Domain: ${rdap.domain}   |   Registered: ${rdap.registeredDate ?? 'Unavailable'}`,
+      '500 16px "JetBrains Mono", monospace',
+      '#334155',
+      25
+    );
+    if (rdap.sinhalaNote) {
+      drawParagraph(
+        rdap.sinhalaNote,
+        '400 16px "Noto Sans Sinhala", "DM Sans", sans-serif',
+        rdap.status === 'CRITICAL' ? '#b91c1c' : '#334155',
+        26
+      );
+    }
+  }
+
   for (const check of layer1.checks) {
     ensureSpace(58);
     const statusColor =

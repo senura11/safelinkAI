@@ -20,6 +20,16 @@ const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 5;
 const REDIRECT_TIMEOUT_MS = 5000;
 
+interface DomainAgeInput {
+  domain?: string;
+  status?: string;
+  badgeLabel?: string;
+  ageDays?: number | null;
+  formattedAge?: string;
+  registeredDate?: string | null;
+  summaryForAi?: string;
+}
+
 interface HeuristicSummaryInput {
   protocol?: string;
   hostname?: string;
@@ -33,6 +43,7 @@ interface HeuristicSummaryInput {
   hasExcessiveSubdomains?: boolean;
   flagsTriggered?: string[];
   defangedUrl?: string;
+  domainAge?: DomainAgeInput;
 }
 
 interface ScanRequestBody {
@@ -296,18 +307,19 @@ Regional & Global Threat Knowledge:
 - Sri Lankan phishing & scam patterns: fake alerts impersonating Sampath Bank (Vishwa), Bank of Ceylon (BOC), Commercial Bank (ComBank), Hatton National Bank (HNB), Seylan Bank, NSB, Nations Trust Bank, Dialog, Mobitel, Sri Lanka Post (SL Post), Daraz, or local couriers demanding small customs/redelivery fees; fake overseas job/visa offers, fake lottery/prize links, instant loan apps, and WhatsApp OTP hijacking.
 - Global phishing patterns: lookalike/typosquatted domains, brand keywords stuffed into subdomains or hyphens, high-abuse TLDs (.xyz, .top, .club, .vip, .tk, .ml), URL shorteners hiding final destinations, raw IP hosts, unsecured http:// credential pages, and psychological urgency/fear tactics ("account suspended", "verify within 2 hours", "parcel held").
 
-Multimodal Screenshot & Redirect Rules:
+Multimodal Screenshot, Redirect & Domain Age Rules:
 1. If a screenshot image is attached, inspect ALL visible text, sender names/numbers, logos, QR codes, and clickable links in the image. Populate "extractedText" with a concise transcription of the suspicious message text visible in the image, and populate "extractedUrl" with the primary suspicious URL found in the image (if any).
-2. Evaluate the target URL, any unmasked redirect final destination URL, the accompanying text or screenshot content, and the Layer 1 heuristic signals provided.
-3. Assign an objective riskScore from 0 to 100:
+2. Evaluate the target URL, any unmasked redirect final destination URL, Live RDAP Domain Age & Registration evidence, the accompanying text or screenshot content, and the Layer 1 heuristic signals provided.
+3. If Live RDAP Domain Age shows < 30 days (CRITICAL), explicitly add "Newly Registered Domain (Only X days old)" to "redFlags", treat it as a major phishing indicator in your riskScore, and explain this brand-new registration risk clearly in both English and Sinhala. If RDAP status is UNAVAILABLE (e.g., ccTLDs like .lk), do not penalize the domain solely for lacking public RDAP data.
+4. Assign an objective riskScore from 0 to 100:
    - 0 to 30: "SAFE" (legitimate official domain, clean context, no impersonation or social engineering)
    - 31 to 70: "SUSPICIOUS" (ambiguous shorteners, unverified domains, mild red flags, or missing context)
-   - 71 to 100: "HIGH RISK / PHISHING" (clear brand impersonation, fraudulent urgency, suspicious TLD + credential request, or known scam pattern)
-4. Populate "redFlags" with 2 to 6 concrete, specific technical and psychological warning signs found (or positive verification notes if SAFE).
-5. Provide clear, plain-language explanations and practical safety advice for non-technical everyday users in BOTH:
+   - 71 to 100: "HIGH RISK / PHISHING" (clear brand impersonation, fraudulent urgency, suspicious TLD + credential request, newly registered <30d domain, or known scam pattern)
+5. Populate "redFlags" with 2 to 6 concrete, specific technical and psychological warning signs found (or positive verification notes if SAFE).
+6. Provide clear, plain-language explanations and practical safety advice for non-technical everyday users in BOTH:
    - English ("explanationEn", "adviceEn")
    - Natural, clear, accurate Sinhala Unicode ("explanationSi", "adviceSi") so Sri Lankan users and elderly family members can immediately understand why a link or screenshot message is dangerous or safe and what to do next (e.g., never share OTPs/PINs, call the bank's official hotline directly).
-6. Provide "whatsappWarning": a concise, ready-to-forward plain-text alert message (combining a brief English + Sinhala caution) referencing ONLY the defanged URL (never a clickable link) so users can safely warn family members in WhatsApp groups.`;
+7. Provide "whatsappWarning": a concise, ready-to-forward plain-text alert message (combining a brief English + Sinhala caution) referencing ONLY the defanged URL (never a clickable link) so users can safely warn family members in WhatsApp groups.`;
 
 const RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -535,6 +547,17 @@ Redirect Tracer Findings:
 - Tracer Note: ${redirectTrace.note || 'None'}`
     : '';
 
+  const domainAge = layer1.domainAge;
+  const domainAgeSection = domainAge
+    ? `
+Live RDAP Domain Age & Registration Evidence:
+- Queried Root Domain: ${domainAge.domain || 'Unknown'}
+- Registration Date: ${domainAge.registeredDate || 'Unavailable'}
+- Domain Age: ${domainAge.formattedAge || 'Unavailable'}${typeof domainAge.ageDays === 'number' ? ` (${domainAge.ageDays} days old)` : ''}
+- RDAP Risk Level: ${domainAge.status || 'UNAVAILABLE'}
+- RDAP Summary: ${domainAge.summaryForAi || 'N/A'}`
+    : '';
+
   const analysisPrompt = `Analyze the following suspicious ${hasImage ? 'screenshot image and ' : ''}link/message context.
 
 Target URL: ${rawUrl || '(No URL manually typed — inspect the uploaded screenshot image for links and sender details)'}
@@ -550,6 +573,7 @@ Layer 1 Client-Side Heuristic Findings:
 - Extra Subdomains Count: ${typeof layer1.subdomainCount === 'number' ? layer1.subdomainCount : 0} (Excessive: ${Boolean(layer1.hasExcessiveSubdomains)})
 - URL Shortener: ${Boolean(layer1.isUrlShortener)}
 - Heuristic Flags Triggered: ${Array.isArray(layer1.flagsTriggered) && layer1.flagsTriggered.length > 0 ? layer1.flagsTriggered.join('; ') : 'None'}
+${domainAgeSection}
 ${redirectSection}
 
 Return a structured JSON threat analysis strictly matching the schema.`;

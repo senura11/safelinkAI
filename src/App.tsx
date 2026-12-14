@@ -22,10 +22,12 @@ import type {
 } from './types/scanner';
 import { runClientFallbackAnalysis } from './utils/clientFallback';
 import {
+  applyDomainAgeToLayer1,
   createScreenshotOnlyLayer1,
   runLayer1Heuristics,
   validateUrlInput,
 } from './utils/heuristics';
+import { fetchDomainAge } from './utils/rdapChecker';
 import {
   clearScanHistory,
   deleteScanRecord,
@@ -118,6 +120,12 @@ export default function App() {
     setIsScanning(true);
 
     try {
+      if (trimmedUrl) {
+        const domainAge = await fetchDomainAge(layer1.normalizedUrl);
+        layer1 = applyDomainAgeToLayer1(layer1, domainAge);
+        setActiveLayer1(layer1);
+      }
+
       let payload: (Layer2Result & { error?: string }) | null = null;
       let shouldUsePreviewFallback = false;
 
@@ -143,6 +151,7 @@ export default function App() {
               hasExcessiveSubdomains: layer1.hasExcessiveSubdomains,
               flagsTriggered: layer1.flagsTriggered,
               defangedUrl: layer1.defangedUrl,
+              domainAge: layer1.domainAge,
             },
           }),
         });
@@ -164,7 +173,6 @@ export default function App() {
           payload = parsedPayload;
         }
       } catch (fetchErr) {
-        // Network failures (e.g., static preview with no backend route) fall back to local analysis
         if (fetchErr instanceof TypeError) {
           shouldUsePreviewFallback = true;
         } else {
@@ -186,6 +194,8 @@ export default function App() {
         const extractedCheck = validateUrlInput(payload.extractedUrl);
         if (extractedCheck.valid) {
           finalLayer1 = runLayer1Heuristics(payload.extractedUrl);
+          const extractedDomainAge = await fetchDomainAge(finalLayer1.normalizedUrl);
+          finalLayer1 = applyDomainAgeToLayer1(finalLayer1, extractedDomainAge);
           setActiveLayer1(finalLayer1);
         }
       }

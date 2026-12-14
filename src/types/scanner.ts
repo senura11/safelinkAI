@@ -8,6 +8,20 @@ export interface HeuristicCheckItem {
   detail: string;
 }
 
+export type DomainAgeRiskLevel = 'CRITICAL' | 'WARNING' | 'TRUSTED' | 'UNAVAILABLE';
+
+export interface DomainAgeResult {
+  domain: string;
+  status: DomainAgeRiskLevel;
+  badgeLabel: string;
+  ageDays: number | null;
+  formattedAge: string;
+  registeredDate: string | null;
+  summaryForAi: string;
+  sinhalaNote: string;
+  unavailableReason?: string;
+}
+
 export interface Layer1Result {
   normalizedUrl: string;
   defangedUrl: string;
@@ -24,6 +38,7 @@ export interface Layer1Result {
   checks: HeuristicCheckItem[];
   flagsTriggered: string[];
   isScreenshotOnly?: boolean;
+  domainAge?: DomainAgeResult;
 }
 
 export interface RedirectHop {

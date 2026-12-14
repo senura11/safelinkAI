@@ -1,4 +1,4 @@
-import type { HeuristicCheckItem, Layer1Result } from '../types/scanner';
+import type { DomainAgeResult, HeuristicCheckItem, Layer1Result } from '../types/scanner';
 
 const SUSPICIOUS_TLDS = new Set([
   '.xyz',
@@ -298,4 +298,64 @@ export function createScreenshotOnlyLayer1(screenshotName = 'Uploaded Screenshot
     flagsTriggered: [],
   };
 }
+
+export function applyDomainAgeToLayer1(
+  layer1: Layer1Result,
+  domainAge: DomainAgeResult
+): Layer1Result {
+  const existingChecks = layer1.checks.filter((c) => c.id !== 'domain-age');
+  const existingFlags = layer1.flagsTriggered.filter(
+    (f) =>
+      !f.startsWith('Domain Age & Registration') &&
+      !f.startsWith('Newly Registered Domain') &&
+      !f.startsWith('Recently Registered Domain')
+  );
+
+  let ageCheck: HeuristicCheckItem;
+  const extraFlags: string[] = [];
+
+  if (domainAge.status === 'CRITICAL' && domainAge.ageDays !== null) {
+    ageCheck = {
+      id: 'domain-age',
+      label: 'Domain Age & Registration (RDAP)',
+      status: 'fail',
+      value: domainAge.formattedAge,
+      detail: `Newly Registered Domain (Only ${domainAge.ageDays} days old, registered ${domainAge.registeredDate}). Phishing campaigns frequently use brand-new domains.`,
+    };
+    extraFlags.push(`Newly Registered Domain (Only ${domainAge.ageDays} days old)`);
+  } else if (domainAge.status === 'WARNING') {
+    ageCheck = {
+      id: 'domain-age',
+      label: 'Domain Age & Registration (RDAP)',
+      status: 'warn',
+      value: domainAge.formattedAge,
+      detail: `Recently registered on ${domainAge.registeredDate}. Verify domain ownership before entering passwords or OTPs.`,
+    };
+    extraFlags.push(`Recently Registered Domain (${domainAge.formattedAge})`);
+  } else if (domainAge.status === 'TRUSTED') {
+    ageCheck = {
+      id: 'domain-age',
+      label: 'Domain Age & Registration (RDAP)',
+      status: 'pass',
+      value: domainAge.formattedAge,
+      detail: `Established domain registered on ${domainAge.registeredDate} (${domainAge.ageDays} days old).`,
+    };
+  } else {
+    ageCheck = {
+      id: 'domain-age',
+      label: 'Domain Age & Registration (RDAP)',
+      status: 'pass',
+      value: domainAge.formattedAge,
+      detail: domainAge.unavailableReason || 'Registry data unavailable for this top-level domain.',
+    };
+  }
+
+  return {
+    ...layer1,
+    domainAge,
+    checks: [...existingChecks, ageCheck],
+    flagsTriggered: [...existingFlags, ...extraFlags],
+  };
+}
+
 

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertOctagon,
   ArrowRight,
+  Calendar,
   Check,
   ChevronDown,
   ChevronUp,
@@ -18,7 +19,13 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react';
-import type { HeuristicStatus, Layer1Result, Layer2Result, VerdictLevel } from '../types/scanner';
+import type {
+  DomainAgeRiskLevel,
+  HeuristicStatus,
+  Layer1Result,
+  Layer2Result,
+  VerdictLevel,
+} from '../types/scanner';
 import { defangUrl } from '../utils/heuristics';
 import { downloadSecurityReportPdf } from '../utils/pdfReport';
 
@@ -69,6 +76,43 @@ function getHeuristicBadge(status: HeuristicStatus) {
     return { label: 'WARN', cls: 'text-amber-400', icon: TriangleAlert };
   }
   return { label: 'FAIL', cls: 'text-red-400', icon: AlertOctagon };
+}
+
+function getDomainAgeTheme(status: DomainAgeRiskLevel) {
+  if (status === 'CRITICAL') {
+    return {
+      cardBorder: 'border-red-500/45',
+      badgeCls: 'border-red-500/50 bg-red-500/15 text-red-300',
+      valueCls: 'text-red-300',
+      iconCls: 'text-red-400',
+      Icon: ShieldAlert,
+    };
+  }
+  if (status === 'WARNING') {
+    return {
+      cardBorder: 'border-amber-500/40',
+      badgeCls: 'border-amber-500/45 bg-amber-500/15 text-amber-300',
+      valueCls: 'text-amber-300',
+      iconCls: 'text-amber-400',
+      Icon: TriangleAlert,
+    };
+  }
+  if (status === 'TRUSTED') {
+    return {
+      cardBorder: 'border-emerald-500/35',
+      badgeCls: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300',
+      valueCls: 'text-emerald-300',
+      iconCls: 'text-emerald-400',
+      Icon: ShieldCheck,
+    };
+  }
+  return {
+    cardBorder: 'border-emerald-500/20',
+    badgeCls: 'border-neutral-700 bg-neutral-900/90 text-neutral-300',
+    valueCls: 'text-neutral-200',
+    iconCls: 'text-neutral-400',
+    Icon: Calendar,
+  };
 }
 
 export function ResultsDashboard({
@@ -340,6 +384,81 @@ export function ResultsDashboard({
           </div>
         )}
       </div>
+
+      {/* Live RDAP Domain Age & Registration Card */}
+      {(layer1.domainAge || (isLoadingLayer2 && !layer1.isScreenshotOnly)) && (
+        <div
+          aria-label="Domain Age and Registration Checker"
+          className={`rounded-xl border bg-[#0d0d0d]/85 backdrop-blur-sm p-4 sm:p-6 ${
+            layer1.domainAge
+              ? getDomainAgeTheme(layer1.domainAge.status).cardBorder
+              : 'border-emerald-500/25'
+          }`}
+        >
+          {!layer1.domainAge ? (
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs font-mono text-emerald-300">
+                <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+                <span>DOMAIN AGE &amp; WHOIS (LIVE RDAP) · Querying public registry...</span>
+              </div>
+            </div>
+          ) : (
+            (() => {
+              const ageData = layer1.domainAge;
+              const ageTheme = getDomainAgeTheme(ageData.status);
+              const AgeIcon = ageTheme.Icon;
+              return (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-mono font-semibold tracking-wide text-emerald-400">
+                      <Calendar className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">DOMAIN AGE &amp; WHOIS (LIVE RDAP)</span>
+                    </div>
+
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 ${ageTheme.badgeCls}`}
+                    >
+                      <AgeIcon className={`h-3.5 w-3.5 shrink-0 ${ageTheme.iconCls}`} aria-hidden="true" />
+                      <span>{ageData.badgeLabel}</span>
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-2 rounded-lg border border-emerald-500/15 bg-[#050505]/95 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <p className={`font-display text-lg font-bold tracking-tight ${ageTheme.valueCls}`}>
+                        {ageData.formattedAge}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-neutral-400">
+                        <span className="break-all">
+                          Domain: <span className="text-neutral-200">{ageData.domain}</span>
+                        </span>
+                        {ageData.registeredDate && (
+                          <span>
+                            Registered: <span className="text-neutral-200">{ageData.registeredDate}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {typeof ageData.ageDays === 'number' && (
+                      <div className="shrink-0 font-mono text-xs text-neutral-400 tabular-nums">
+                        Exact Age:{' '}
+                        <span className={`font-semibold ${ageTheme.valueCls}`}>
+                          {ageData.ageDays.toLocaleString()} day{ageData.ageDays === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="text-xs leading-relaxed text-neutral-300">
+                    {ageData.sinhalaNote}
+                  </p>
+                </div>
+              );
+            })()
+          )}
+        </div>
+      )}
 
       {/* Multimodal Screenshot Extraction Summary (when image was scanned) */}
       {layer2 && !isLoadingLayer2 && hasExtractedContent && (

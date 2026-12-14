@@ -95,6 +95,17 @@ export function runClientFallbackAnalysis({
     redFlags.push('Contains nested subdomains commonly used to spoof legitimate brand names.');
   }
 
+  const domainAge = layer1.domainAge;
+  if (domainAge?.status === 'CRITICAL' && domainAge.ageDays !== null) {
+    score += 36;
+    redFlags.push(`Newly Registered Domain (Only ${domainAge.ageDays} days old)`);
+  } else if (domainAge?.status === 'WARNING') {
+    score += 16;
+    redFlags.push(
+      `Recently Registered Domain (${domainAge.formattedAge}, registered ${domainAge.registeredDate})`
+    );
+  }
+
   let impersonatedBrand: string | null = null;
   let matchesKnownOfficial = false;
   for (const brand of BRAND_DOMAIN_MAP) {
@@ -130,7 +141,9 @@ export function runClientFallbackAnalysis({
   if (redFlags.length === 0) {
     redFlags.push(
       'Uses encrypted HTTPS transport with a clean domain structure.',
-      'No raw IP host, "@" masking, suspicious TLD, or URL shortener signals detected.'
+      domainAge?.status === 'TRUSTED'
+        ? `Established domain registered on ${domainAge.registeredDate} (${domainAge.formattedAge}).`
+        : 'No raw IP host, "@" masking, suspicious TLD, or URL shortener signals detected.'
     );
   }
 
