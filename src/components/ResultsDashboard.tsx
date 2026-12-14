@@ -266,6 +266,12 @@ export function ResultsDashboard({
                   <span>{layer2.scamCategory}</span>
                   <span aria-hidden="true">·</span>
                   <span>{theme?.summaryLabel}</span>
+                  {layer2.analysisEngine && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-neutral-300">{layer2.analysisEngine}</span>
+                    </>
+                  )}
                   {scannedAt && (
                     <>
                       <span aria-hidden="true">·</span>

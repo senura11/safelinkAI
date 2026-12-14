@@ -62,6 +62,7 @@ export default function App() {
 
   const [isScanning, setIsScanning] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
 
   const [activeLayer1, setActiveLayer1] = useState<Layer1Result | null>(null);
   const [activeLayer2, setActiveLayer2] = useState<Layer2Result | null>(null);
@@ -112,6 +113,7 @@ export default function App() {
     setValidationError(null);
     setCanPrependProtocol(false);
     setApiError(null);
+    setFallbackNotice(null);
 
     setActiveLayer1(layer1);
     setActiveLayer2(null);
@@ -127,11 +129,19 @@ export default function App() {
       }
 
       let payload: (Layer2Result & { error?: string }) | null = null;
-      let shouldUsePreviewFallback = false;
+      let shouldUseFallback = false;
+      let fallbackMode: 'preview' | 'ai-fallback' = 'preview';
+      let fallbackReason: string | undefined;
+      let serverRedirectTrace: Layer2Result['redirectTrace'];
+      let serverDomainAge: Layer2Result['domainAge'];
+
+      const clientController = new AbortController();
+      const clientTimer = setTimeout(() => clientController.abort(), 45000);
 
       try {
         const response = await fetch('/api/analyze', {
           method: 'POST',
+          signal: clientController.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             url: trimmedUrl ? layer1.normalizedUrl : '',
@@ -164,29 +174,62 @@ export default function App() {
           !contentType.includes('application/json');
 
         if (isMissingApiEndpoint) {
-          shouldUsePreviewFallback = true;
+          shouldUseFallback = true;
+          fallbackMode = 'preview';
         } else {
           const parsedPayload = (await response.json()) as Layer2Result & { error?: string };
+          serverRedirectTrace = parsedPayload.redirectTrace;
+          serverDomainAge = parsedPayload.domainAge;
+
           if (!response.ok) {
-            throw new Error(parsedPayload.error || 'Threat analysis failed. Please try again.');
+            shouldUseFallback = true;
+            fallbackMode = 'ai-fallback';
+            fallbackReason =
+              parsedPayload.error ||
+              `AI analysis returned status ${response.status}; switched to Fallback System.`;
+          } else {
+            payload = parsedPayload;
           }
-          payload = parsedPayload;
         }
       } catch (fetchErr) {
+        shouldUseFallback = true;
         if (fetchErr instanceof TypeError) {
-          shouldUsePreviewFallback = true;
+          fallbackMode = 'preview';
         } else {
-          throw fetchErr;
+          fallbackMode = 'ai-fallback';
+          fallbackReason =
+            fetchErr instanceof Error && fetchErr.name === 'AbortError'
+              ? 'AI analysis request timed out; switched to Fallback System.'
+              : fetchErr instanceof Error
+                ? fetchErr.message
+                : 'AI analysis encountered an error; switched to Fallback System.';
         }
+      } finally {
+        clearTimeout(clientTimer);
       }
 
-      if (shouldUsePreviewFallback || !payload) {
+      if (
+        serverDomainAge &&
+        serverDomainAge.status !== 'UNAVAILABLE' &&
+        (!layer1.domainAge || layer1.domainAge.status === 'UNAVAILABLE')
+      ) {
+        layer1 = applyDomainAgeToLayer1(layer1, serverDomainAge);
+        setActiveLayer1(layer1);
+      }
+
+      if (shouldUseFallback || !payload) {
         payload = runClientFallbackAnalysis({
           url: trimmedUrl ? layer1.normalizedUrl : '',
           message: targetMessage.trim(),
           layer1,
           hasScreenshot: Boolean(attachedScreenshot),
+          redirectTrace: serverRedirectTrace,
+          fallbackReason,
+          mode: fallbackMode,
         });
+        if (fallbackMode === 'ai-fallback' && fallbackReason) {
+          setFallbackNotice(fallbackReason);
+        }
       }
 
       let finalLayer1 = layer1;
@@ -226,12 +269,21 @@ export default function App() {
       };
       setHistory(saveScanRecord(record));
     } catch (err) {
-      const msg =
+      const fallbackMsg =
         err instanceof Error
           ? err.message
-          : 'Unable to reach the threat analysis service. Please try again.';
-      setApiError(msg);
-      setActiveLayer2(null);
+          : 'AI threat analysis encountered an unexpected error.';
+      const fallbackPayload = runClientFallbackAnalysis({
+        url: trimmedUrl ? layer1.normalizedUrl : '',
+        message: targetMessage.trim(),
+        layer1,
+        hasScreenshot: Boolean(attachedScreenshot),
+        fallbackReason: fallbackMsg,
+        mode: 'ai-fallback',
+      });
+      setFallbackNotice(fallbackMsg);
+      setActiveLayer2(fallbackPayload);
+      setActiveTimestamp(new Date().toISOString());
     } finally {
       setIsScanning(false);
     }
@@ -327,6 +379,7 @@ export default function App() {
     setValidationError(null);
     setCanPrependProtocol(false);
     setApiError(null);
+    setFallbackNotice(null);
     setActiveLayer1(null);
     setActiveLayer2(null);
     setActiveTimestamp(undefined);
@@ -341,6 +394,7 @@ export default function App() {
     setValidationError(null);
     setCanPrependProtocol(false);
     setApiError(null);
+    setFallbackNotice(record.layer2.fallbackReason || null);
     setActiveLayer1(record.layer1);
     setActiveLayer2(record.layer2);
     setActiveTimestamp(record.timestamp);
@@ -451,6 +505,34 @@ export default function App() {
           onOpenQrModal={() => setIsQrModalOpen(true)}
           onClearAll={handleClearAll}
         />
+
+        {/* Fallback System Notice Banner (when Gemini 3.5 & Gemini 4 Hydrogen both fail) */}
+        {fallbackNotice && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-500/40 bg-[#0d0d0d]/90 backdrop-blur-sm p-4 sm:p-5 text-sm text-amber-200"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold text-amber-100">
+                  Fallback System Active (AI Cloud Analysis Unavailable)
+                </p>
+                <p className="mt-1 break-words [overflow-wrap:anywhere] text-xs text-amber-200/85">
+                  {fallbackNotice} Results below were generated automatically by SafeLink&apos;s local
+                  heuristic, RDAP, and redirect fallback system.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleFormSubmit()}
+              className="rounded-lg border border-amber-500/40 bg-[#050505]/90 px-3.5 py-2 text-xs font-medium text-amber-100 transition-colors hover:bg-amber-950/60 whitespace-nowrap"
+            >
+              Retry AI Scan
+            </button>
+          </div>
+        )}
 
         {/* Server / API Error Banner */}
         {apiError && (

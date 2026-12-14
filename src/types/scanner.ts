@@ -73,6 +73,8 @@ export interface Layer2Result {
   extractedUrl?: string;
   redirectTrace?: RedirectTraceResult;
   domainAge?: DomainAgeResult;
+  analysisEngine?: string;
+  fallbackReason?: string;
 }
 
 export interface ScanRecord {

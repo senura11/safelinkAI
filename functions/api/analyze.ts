@@ -65,7 +65,8 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 5;
-const REDIRECT_TIMEOUT_MS = 5000;
+const REDIRECT_TIMEOUT_MS = 3500;
+const MODEL_TIMEOUT_MS = 15000;
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -679,20 +680,40 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     };
   }
 
+  let redirectTrace: RedirectTraceResult | undefined;
+  let domainAge = layer1.domainAge;
+
+  if (rawUrl) {
+    const needsServerRdap = !domainAge || domainAge.status === 'UNAVAILABLE';
+    const [traceRes, serverAge] = await Promise.all([
+      traceUrlRedirects(rawUrl),
+      needsServerRdap ? fetchDomainAgeServer(rawUrl) : Promise.resolve(undefined),
+    ]);
+    redirectTrace = traceRes;
+    if (serverAge) {
+      domainAge = {
+        ...serverAge,
+        sinhalaNote:
+          serverAge.status === 'CRITICAL'
+            ? `අවවාදයයි: මෙම වෙබ් අඩවිය සාදා ඇත්තේ දින ${serverAge.ageDays}කට පෙරය. වංචනික සයිට් බොහොමයක් මෙලෙස අලුතින් සාදයි.`
+            : serverAge.status === 'WARNING'
+              ? `සැලකිලිමත් වන්න: මෙම වෙබ් අඩවිය ලියාපදිංචි කර ඇත්තේ මෑතකදීය (${serverAge.formattedAge}). නිල වෙබ් ලිපිනය නිවැරදි දැයි පරීක්ෂා කරන්න.`
+              : `මෙම වෙබ් අඩවිය දිගු කාලයක සිට පවතින වසමකි (${serverAge.formattedAge}). කෙසේ වෙතත් සම්පූර්ණ වෙබ් ලිපිනය නිවැරදි දැයි සැමවිටම පරීක්ෂා කරන්න.`,
+      } as DomainAgeInput;
+    }
+  }
+
   const apiKey = context.env?.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     return jsonResponse(
       {
         error:
           'GEMINI_API_KEY is not configured in Cloudflare Pages environment variables.',
+        redirectTrace,
+        domainAge,
       },
       500
     );
-  }
-
-  let redirectTrace: RedirectTraceResult | undefined;
-  if (rawUrl) {
-    redirectTrace = await traceUrlRedirects(rawUrl);
   }
 
   const defanged = rawUrl
@@ -710,21 +731,6 @@ Redirect Tracer Findings:
 - Tracer Note: ${redirectTrace.note || 'None'}`
     : '';
 
-  let domainAge = layer1.domainAge;
-  if (rawUrl && (!domainAge || domainAge.status === 'UNAVAILABLE')) {
-    const serverAge = await fetchDomainAgeServer(rawUrl);
-    if (serverAge) {
-      domainAge = {
-        ...serverAge,
-        sinhalaNote:
-          serverAge.status === 'CRITICAL'
-            ? `අවවාදයයි: මෙම වෙබ් අඩවිය සාදා ඇත්තේ දින ${serverAge.ageDays}කට පෙරය. වංචනික සයිට් බොහොමයක් මෙලෙස අලුතින් සාදයි.`
-            : serverAge.status === 'WARNING'
-              ? `සැලකිලිමත් වන්න: මෙම වෙබ් අඩවිය ලියාපදිංචි කර ඇත්තේ මෑතකදීය (${serverAge.formattedAge}). නිල වෙබ් ලිපිනය නිවැරදි දැයි පරීක්ෂා කරන්න.`
-              : `මෙම වෙබ් අඩවිය දිගු කාලයක සිට පවතින වසමකි (${serverAge.formattedAge}). කෙසේ වෙතත් සම්පූර්ණ වෙබ් ලිපිනය නිවැරදි දැයි සැමවිටම පරීක්ෂා කරන්න.`,
-      } as DomainAgeInput;
-    }
-  }
   const domainAgeSection = domainAge
     ? `
 Live RDAP Domain Age & Registration Evidence:
@@ -759,18 +765,37 @@ Return a structured JSON threat analysis strictly matching the schema.`;
     { text: string } | { inlineData: { mimeType: string; data: string } }
   > = imagePart ? [imagePart, { text: analysisPrompt }] : [{ text: analysisPrompt }];
 
+  type ParsedAiResult = {
+    riskScore?: number;
+    verdict?: string;
+    scamCategory?: string;
+    extractedText?: string;
+    extractedUrl?: string;
+    redFlags?: string[];
+    explanationEn?: string;
+    adviceEn?: string;
+    explanationSi?: string;
+    adviceSi?: string;
+    whatsappWarning?: string;
+  };
+
   const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const;
   let lastStatus = 500;
   let lastErrorMessage = 'No response received from Gemini AI.';
-  let rawModelText = '';
+  let parsedJson: ParsedAiResult | null = null;
+  let modelUsed: string = modelCandidates[0];
 
   for (let i = 0; i < modelCandidates.length; i++) {
     const modelName = modelCandidates[i];
+    const modelController = new AbortController();
+    const modelTimer = setTimeout(() => modelController.abort(), MODEL_TIMEOUT_MS);
+
     try {
       const geminiRes = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
         {
           method: 'POST',
+          signal: modelController.signal,
           headers: {
             'Content-Type': 'application/json',
             'x-goog-api-key': apiKey,
@@ -789,6 +814,9 @@ Return a structured JSON threat analysis strictly matching the schema.`;
             generationConfig: {
               responseMimeType: 'application/json',
               responseSchema: RESPONSE_SCHEMA,
+              ...(modelName === 'gemini-4-hydrogen'
+                ? { thinkingConfig: { thinkingLevel: 'LOW' } }
+                : {}),
             },
           }),
         }
@@ -807,18 +835,16 @@ Return a structured JSON threat analysis strictly matching the schema.`;
         lastStatus = geminiRes.status;
         lastErrorMessage = parsedMessage;
 
-        const isTransient =
-          geminiRes.status === 503 ||
-          geminiRes.status === 429 ||
-          geminiRes.status === 500 ||
-          /UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded/i.test(parsedMessage);
-
-        if (!isTransient || i === modelCandidates.length - 1) {
+        const isInvalidApiKey = /API_KEY_INVALID/i.test(parsedMessage);
+        if (isInvalidApiKey || i === modelCandidates.length - 1) {
           const mapped = mapGeminiRestError(lastStatus, lastErrorMessage);
-          return jsonResponse({ error: mapped.message }, mapped.status);
+          return jsonResponse(
+            { error: mapped.message, redirectTrace, domainAge },
+            mapped.status
+          );
         }
 
-        await new Promise((resolve) => setTimeout(resolve, 400));
+        await new Promise((resolve) => setTimeout(resolve, 350));
         continue;
       }
 
@@ -830,51 +856,51 @@ Return a structured JSON threat analysis strictly matching the schema.`;
         }>;
       };
 
-      rawModelText = (
+      const rawModelText = (
         geminiData?.candidates?.[0]?.content?.parts
           ?.map((p) => p.text || '')
           .join('') || ''
       ).trim();
 
       if (!rawModelText) {
-        return jsonResponse({ error: 'Empty response received from Gemini AI.' }, 500);
+        throw new Error(`Empty response received from ${modelName}.`);
       }
 
+      const candidateJson = JSON.parse(rawModelText) as ParsedAiResult;
+      if (!candidateJson || typeof candidateJson !== 'object') {
+        throw new Error(`Invalid structured response received from ${modelName}.`);
+      }
+
+      parsedJson = candidateJson;
+      modelUsed = modelName;
       break;
     } catch (err) {
       lastStatus = 500;
       lastErrorMessage =
-        err instanceof Error ? err.message : 'Failed to reach Gemini API upstream.';
+        err instanceof Error && err.name === 'AbortError'
+          ? `AI request to ${modelName} timed out.`
+          : err instanceof Error
+            ? err.message
+            : 'Failed to reach Gemini API upstream.';
       if (i === modelCandidates.length - 1) {
-        return jsonResponse({ error: lastErrorMessage }, 500);
+        const mapped = mapGeminiRestError(lastStatus, lastErrorMessage);
+        return jsonResponse(
+          { error: mapped.message, redirectTrace, domainAge },
+          mapped.status
+        );
       }
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    } finally {
+      clearTimeout(modelTimer);
     }
   }
 
-  if (!rawModelText) {
+  if (!parsedJson) {
     const mapped = mapGeminiRestError(lastStatus, lastErrorMessage);
-    return jsonResponse({ error: mapped.message }, mapped.status);
-  }
-
-  let parsedJson: {
-    riskScore?: number;
-    verdict?: string;
-    scamCategory?: string;
-    extractedText?: string;
-    extractedUrl?: string;
-    redFlags?: string[];
-    explanationEn?: string;
-    adviceEn?: string;
-    explanationSi?: string;
-    adviceSi?: string;
-    whatsappWarning?: string;
-  };
-
-  try {
-    parsedJson = JSON.parse(rawModelText);
-  } catch {
-    return jsonResponse({ error: 'AI returned malformed JSON response.' }, 500);
+    return jsonResponse(
+      { error: mapped.message, redirectTrace, domainAge },
+      mapped.status
+    );
   }
 
   const clampedScore = Math.max(0, Math.min(100, Math.round(Number(parsedJson.riskScore ?? 50))));
@@ -916,6 +942,10 @@ Return a structured JSON threat analysis strictly matching the schema.`;
     extractedUrl,
     redirectTrace,
     domainAge,
+    analysisEngine:
+      modelUsed === 'gemini-3.5-flash-lite'
+        ? 'Gemini 3.5'
+        : 'Gemini 4 Hydrogen (AI Fallback)',
     redFlags: Array.isArray(parsedJson.redFlags) ? parsedJson.redFlags : [],
     explanationEn: parsedJson.explanationEn || '',
     adviceEn: parsedJson.adviceEn || '',

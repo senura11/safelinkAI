@@ -4,7 +4,7 @@ import express from 'express';
 import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { fetchDomainAge } from './src/utils/rdapChecker';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -19,7 +19,8 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_REDIRECT_HOPS = 5;
-const REDIRECT_TIMEOUT_MS = 5000;
+const REDIRECT_TIMEOUT_MS = 3500;
+const MODEL_TIMEOUT_MS = 15000;
 
 interface DomainAgeInput {
   domain?: string;
@@ -510,18 +511,30 @@ async function handleAnalyzeRequest(req: express.Request, res: express.Response)
     };
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  // Step 1: Safe server-side redirect tracing & RDAP backup in parallel before calling Gemini
+  let redirectTrace: RedirectTraceResult | undefined;
+  let domainAge = layer1.domainAge;
+
+  if (rawUrl) {
+    const needsServerRdap = !domainAge || domainAge.status === 'UNAVAILABLE';
+    const [traceRes, rdapRes] = await Promise.all([
+      traceUrlRedirects(rawUrl),
+      needsServerRdap ? fetchDomainAge(rawUrl) : Promise.resolve(domainAge),
+    ]);
+    redirectTrace = traceRes;
+    if (rdapRes) {
+      domainAge = rdapRes;
+    }
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     res.status(500).json({
       error: 'GEMINI_API_KEY is missing on the server. Add it in Settings > Secrets.',
+      redirectTrace,
+      domainAge,
     });
     return;
-  }
-
-  // Step 1: Safe server-side redirect tracing before calling Gemini
-  let redirectTrace: RedirectTraceResult | undefined;
-  if (rawUrl) {
-    redirectTrace = await traceUrlRedirects(rawUrl);
   }
 
   const ai = new GoogleGenAI({
@@ -548,10 +561,6 @@ Redirect Tracer Findings:
 - Tracer Note: ${redirectTrace.note || 'None'}`
     : '';
 
-  let domainAge = layer1.domainAge;
-  if (rawUrl && (!domainAge || domainAge.status === 'UNAVAILABLE')) {
-    domainAge = await fetchDomainAge(rawUrl);
-  }
   const domainAgeSection = domainAge
     ? `
 Live RDAP Domain Age & Registration Evidence:
@@ -588,51 +597,7 @@ Return a structured JSON threat analysis strictly matching the schema.`;
 
   try {
     const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'] as const;
-    let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-    let lastErr: unknown = null;
-
-    for (let i = 0; i < modelCandidates.length; i++) {
-      const modelName = modelCandidates[i];
-      try {
-        response = await ai.models.generateContent({
-          model: modelName,
-          contents,
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseSchema: RESPONSE_SCHEMA,
-          },
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        const errObj = err as { status?: number; code?: number; message?: string };
-        const status = typeof errObj?.status === 'number' ? errObj.status : typeof errObj?.code === 'number' ? errObj.code : 500;
-        const msg = errObj?.message || '';
-        const isTransientDemandError =
-          status === 503 ||
-          status === 429 ||
-          status === 500 ||
-          /UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded/i.test(msg);
-
-        if (!isTransientDemandError || i === modelCandidates.length - 1) {
-          throw err;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 400));
-      }
-    }
-
-    if (!response) {
-      throw lastErr || new Error('No response received from Gemini AI.');
-    }
-
-    const text = (response.text ?? '').trim();
-    if (!text) {
-      res.status(500).json({ error: 'Empty response received from Gemini AI.' });
-      return;
-    }
-
-    const parsedJson = JSON.parse(text) as {
+    type ParsedAiResult = {
       riskScore?: number;
       verdict?: string;
       scamCategory?: string;
@@ -645,6 +610,68 @@ Return a structured JSON threat analysis strictly matching the schema.`;
       adviceSi?: string;
       whatsappWarning?: string;
     };
+
+    let parsedJson: ParsedAiResult | null = null;
+    let modelUsed: string = modelCandidates[0];
+    let lastErr: unknown = null;
+
+    for (let i = 0; i < modelCandidates.length; i++) {
+      const modelName = modelCandidates[i];
+      let modelTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const generatePromise = ai.models.generateContent({
+          model: modelName,
+          contents,
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: RESPONSE_SCHEMA,
+            ...(modelName === 'gemini-4-hydrogen'
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
+          },
+        });
+
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          modelTimer = setTimeout(
+            () => reject(new Error(`AI request to ${modelName} timed out.`)),
+            MODEL_TIMEOUT_MS
+          );
+        });
+
+        const response = await Promise.race([generatePromise, timeoutPromise]);
+
+        const text = (response.text ?? '').trim();
+        if (!text) {
+          throw new Error(`Empty response received from ${modelName}.`);
+        }
+
+        const candidateJson = JSON.parse(text) as ParsedAiResult;
+        if (!candidateJson || typeof candidateJson !== 'object') {
+          throw new Error(`Invalid structured response received from ${modelName}.`);
+        }
+
+        parsedJson = candidateJson;
+        modelUsed = modelName;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const errObj = err as { message?: string };
+        const msg = errObj?.message || '';
+        const isInvalidApiKey = /API_KEY_INVALID/i.test(msg);
+
+        if (isInvalidApiKey || i === modelCandidates.length - 1) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      } finally {
+        if (modelTimer) clearTimeout(modelTimer);
+      }
+    }
+
+    if (!parsedJson) {
+      throw lastErr || new Error('No response received from Gemini AI.');
+    }
 
     const clampedScore = Math.max(0, Math.min(100, Math.round(Number(parsedJson.riskScore ?? 50))));
     const normalizedVerdict = normalizeVerdict(clampedScore);
@@ -673,6 +700,10 @@ Return a structured JSON threat analysis strictly matching the schema.`;
       extractedUrl,
       redirectTrace,
       domainAge,
+      analysisEngine:
+        modelUsed === 'gemini-3.5-flash-lite'
+          ? 'Gemini 3.5'
+          : 'Gemini 4 Hydrogen (AI Fallback)',
       redFlags: Array.isArray(parsedJson.redFlags) ? parsedJson.redFlags : [],
       explanationEn: parsedJson.explanationEn || '',
       adviceEn: parsedJson.adviceEn || '',
@@ -682,7 +713,11 @@ Return a structured JSON threat analysis strictly matching the schema.`;
     });
   } catch (err) {
     const mapped = getClientErrorStatus(err);
-    res.status(mapped.status).json({ error: mapped.message });
+    res.status(mapped.status).json({
+      error: mapped.message,
+      redirectTrace,
+      domainAge,
+    });
   }
 }
 

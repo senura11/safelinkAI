@@ -1,4 +1,5 @@
-import type { Layer1Result, Layer2Result } from '../types/scanner';
+import type { Layer1Result, Layer2Result, RedirectTraceResult } from '../types/scanner';
+import { runLayer1Heuristics } from './heuristics';
 
 const BRAND_DOMAIN_MAP: Array<{ keyword: string; label: string; officialDomains: string[] }> = [
   { keyword: 'sampath', label: 'Sampath Bank', officialDomains: ['sampath.lk', 'sampathvishwa.com'] },
@@ -32,34 +33,52 @@ export function runClientFallbackAnalysis({
   message,
   layer1,
   hasScreenshot,
+  redirectTrace,
+  fallbackReason,
+  mode = 'preview',
 }: {
   url: string;
   message: string;
   layer1: Layer1Result;
   hasScreenshot: boolean;
+  redirectTrace?: RedirectTraceResult;
+  fallbackReason?: string;
+  mode?: 'preview' | 'ai-fallback';
 }): Layer2Result {
   const lowerUrl = url.toLowerCase();
   const lowerMsg = message.toLowerCase();
-  const combined = `${lowerUrl} ${lowerMsg}`;
+  const finalRedirectUrl = redirectTrace?.finalUrl || '';
+  const combined = `${lowerUrl} ${finalRedirectUrl.toLowerCase()} ${lowerMsg}`;
+  const isAiErrorFallback = mode === 'ai-fallback';
 
   if (layer1.isScreenshotOnly) {
     return {
       riskScore: 55,
       verdict: 'SUSPICIOUS',
-      scamCategory: 'Screenshot Preview Fallback (Offline Mode)',
+      scamCategory: isAiErrorFallback
+        ? 'Screenshot Fallback Mode (AI Unavailable)'
+        : 'Screenshot Preview Fallback (Offline Mode)',
       extractedText: message.trim(),
       extractedUrl: '',
+      redirectTrace,
+      domainAge: layer1.domainAge,
+      analysisEngine: 'Local Heuristic Fallback',
+      fallbackReason,
       redFlags: [
-        'Running in local preview heuristic mode because /api/analyze is not mounted in static preview.',
-        'Multimodal screenshot image OCR requires the Cloudflare Pages Function (/api/analyze) with GEMINI_API_KEY configured.',
+        isAiErrorFallback
+          ? 'AI Vision models (Gemini 3.5 & Gemini 4 Hydrogen) returned an error; local fallback safety mode is active.'
+          : 'Running in local preview heuristic mode because /api/analyze is not mounted in static preview.',
+        'Local fallback cannot OCR text directly inside uploaded images. Paste any visible link or text from the screenshot above to inspect it immediately.',
         'Never click links, scan unknown QR codes, or share OTPs shown in unsolicited SMS or WhatsApp screenshots.',
       ],
-      explanationEn:
-        'Your browser preview is currently running in local heuristic fallback mode, which cannot read text inside uploaded images directly. Deploy with the Cloudflare Pages Function (/api/analyze) and GEMINI_API_KEY to enable full Multimodal AI Vision scanning, or paste the suspicious link from the screenshot above.',
+      explanationEn: isAiErrorFallback
+        ? 'The cloud AI Vision models (Gemini 3.5 and Gemini 4 Hydrogen) encountered a temporary error, so SafeLink AI switched to the local fallback system. Local fallback cannot read pixels inside screenshots directly—please paste the visible URL or message text into the scanner box or retry the AI scan shortly.'
+        : 'Your browser preview is currently running in local heuristic fallback mode, which cannot read text inside uploaded images directly. Deploy with the Cloudflare Pages Function (/api/analyze) and GEMINI_API_KEY to enable full Multimodal AI Vision scanning, or paste the suspicious link from the screenshot above.',
       adviceEn:
         'Do not trust unsolicited banking, parcel, or prize screenshots. Paste any visible URL directly into the scanner box or verify via official company apps.',
-      explanationSi:
-        'මෙම පෙරදසුන් අවස්ථාවේදී පින්තූර තුළ ඇති අකුරු AI හරහා කියවීමේ සේවාව (/api/analyze) සක්‍රීය නොමැත. පින්තූරයේ ඇති සැක සහිත සබැඳිය (URL) හෝ පණිවිඩය ඉහත කොටුවේ paste කර පරීක්ෂා කළ හැක.',
+      explanationSi: isAiErrorFallback
+        ? 'AI විශ්ලේෂණ සේවාව (Gemini 3.5 / Gemini 4 Hydrogen) තාවකාලික දෝෂයක් හේතුවෙන් ක්‍රියාත්මක නොවූ බැවින් ආරක්ෂිත Fallback පද්ධතිය සක්‍රීය විය. පින්තූරයේ ඇති සැක සහිත සබැඳිය (URL) හෝ පණිවිඩය ඉහත කොටුවේ paste කර පරීක්ෂා කළ හැක.'
+        : 'මෙම පෙරදසුන් අවස්ථාවේදී පින්තූර තුළ ඇති අකුරු AI හරහා කියවීමේ සේවාව (/api/analyze) සක්‍රීය නොමැත. පින්තූරයේ ඇති සැක සහිත සබැඳිය (URL) හෝ පණිවිඩය ඉහත කොටුවේ paste කර පරීක්ෂා කළ හැක.',
       adviceSi:
         'නොදන්නා SMS හෝ WhatsApp screenshot වල ඇති සබැඳි ක්ලික් කිරීමෙන් හෝ OTP අංක ලබා දීමෙන් වළකින්න. නිල බැංකු යෙදුමෙන් හෝ දුරකථන අංකයෙන් තහවුරු කරගන්න.',
       whatsappWarning:
@@ -95,6 +114,33 @@ export function runClientFallbackAnalysis({
     redFlags.push('Contains nested subdomains commonly used to spoof legitimate brand names.');
   }
 
+  if (redirectTrace?.blockedReason) {
+    score += 35;
+    redFlags.push(redirectTrace.blockedReason);
+  } else if (redirectTrace?.redirected && redirectTrace.finalUrl) {
+    const hopCount = Math.max(1, redirectTrace.hops.length - 1);
+    redFlags.push(
+      `Redirects across ${hopCount} hop${hopCount === 1 ? '' : 's'} to ${redirectTrace.defangedFinalUrl}.`
+    );
+    try {
+      const destLayer1 = runLayer1Heuristics(redirectTrace.finalUrl);
+      if (destLayer1.hasRawIp && !layer1.hasRawIp) {
+        score += 32;
+        redFlags.push(`Redirect destination uses a raw IP address (${destLayer1.hostname}).`);
+      }
+      if (destLayer1.isSuspiciousTld && !layer1.isSuspiciousTld) {
+        score += 24;
+        redFlags.push(`Redirect destination uses a high-abuse domain extension (${destLayer1.tld}).`);
+      }
+      if (destLayer1.isHttpOnly && !layer1.isHttpOnly) {
+        score += 20;
+        redFlags.push('Redirect destination downgrades to unencrypted HTTP.');
+      }
+    } catch {
+      // Ignore unparseable redirect URL
+    }
+  }
+
   const domainAge = layer1.domainAge;
   if (domainAge?.status === 'CRITICAL' && domainAge.ageDays !== null) {
     score += 36;
@@ -108,14 +154,26 @@ export function runClientFallbackAnalysis({
 
   let impersonatedBrand: string | null = null;
   let matchesKnownOfficial = false;
+  let destinationHost = '';
+  if (redirectTrace?.finalUrl) {
+    try {
+      destinationHost = new URL(redirectTrace.finalUrl).hostname.toLowerCase();
+    } catch {
+      destinationHost = '';
+    }
+  }
+
   for (const brand of BRAND_DOMAIN_MAP) {
-    if (matchesOfficialDomain(layer1.hostname, brand.officialDomains)) {
+    const officialMatch =
+      matchesOfficialDomain(layer1.hostname, brand.officialDomains) ||
+      (destinationHost ? matchesOfficialDomain(destinationHost, brand.officialDomains) : false);
+    if (officialMatch) {
       matchesKnownOfficial = true;
     } else if (combined.includes(brand.keyword)) {
       impersonatedBrand = brand.label;
       score += 38;
       redFlags.push(
-        `References ${brand.label} while pointing to an unrelated domain (${layer1.hostname}).`
+        `References ${brand.label} while pointing to an unrelated domain (${destinationHost || layer1.hostname}).`
       );
       break;
     }
@@ -130,7 +188,9 @@ export function runClientFallbackAnalysis({
 
   if (hasScreenshot) {
     redFlags.push(
-      'Preview fallback analyzed the typed URL/text locally; deploy /api/analyze on Cloudflare Pages for full image vision.'
+      isAiErrorFallback
+        ? 'Fallback mode inspected the typed URL/text and RDAP/redirect evidence; image vision was skipped due to an AI service error.'
+        : 'Preview fallback analyzed the typed URL/text locally; deploy /api/analyze on Cloudflare Pages for full image vision.'
     );
   }
 
@@ -147,20 +207,21 @@ export function runClientFallbackAnalysis({
     );
   }
 
+  const suffix = isAiErrorFallback ? 'Heuristic Fallback' : 'Preview Heuristic';
   const scamCategory =
     verdict === 'HIGH RISK / PHISHING'
       ? impersonatedBrand
-        ? `Suspected ${impersonatedBrand} Impersonation (Preview Heuristic)`
-        : 'High-Risk Phishing Pattern (Preview Heuristic)'
+        ? `Suspected ${impersonatedBrand} Impersonation (${suffix})`
+        : `High-Risk Phishing Pattern (${suffix})`
       : verdict === 'SUSPICIOUS'
-        ? 'Suspicious Link Signals (Preview Heuristic)'
+        ? `Suspicious Link Signals (${suffix})`
         : matchesKnownOfficial
-          ? 'Verified Official Brand Domain (Preview Heuristic)'
-          : 'Low-Risk Structure (Preview Heuristic)';
+          ? `Verified Official Brand Domain (${suffix})`
+          : `Low-Risk Structure (${suffix})`;
 
   const explanationEn =
     verdict === 'HIGH RISK / PHISHING'
-      ? `Local threat heuristics flagged multiple high-risk phishing indicators on ${layer1.defangedUrl}. Attackers frequently combine lookalike domains, insecure extensions, or urgency traps to steal passwords and OTPs.`
+      ? `Fallback threat heuristics flagged multiple high-risk phishing indicators on ${layer1.defangedUrl}. Attackers frequently combine lookalike domains, newly registered sites, insecure extensions, or urgency traps to steal passwords and OTPs.`
       : verdict === 'SUSPICIOUS'
         ? `This link (${layer1.defangedUrl}) shows warning signals such as a shortened URL, unverified domain, or suspicious wording. Do not enter personal or banking details without verifying the sender independently.`
         : `No structural phishing signals were detected on ${layer1.defangedUrl}. Always double-check the exact domain spelling before signing in.`;
@@ -172,7 +233,7 @@ export function runClientFallbackAnalysis({
 
   const explanationSi =
     verdict === 'HIGH RISK / PHISHING'
-      ? `මෙම සබැඳිය (${layer1.defangedUrl}) තුළ ඉහළ අවදානම් වංචනික ලක්ෂණ කිහිපයක් හඳුනාගෙන ඇත. ව්‍යාජ වෙබ් අඩවි මගින් ඔබගේ මුරපද, බැංකු තොරතුරු සහ OTP අංක සොරාගැනීමට උත්සාහ කරයි.`
+      ? `Fallback ආරක්ෂක පරීක්ෂාව මගින් මෙම සබැඳිය (${layer1.defangedUrl}) තුළ ඉහළ අවදානම් වංචනික ලක්ෂණ කිහිපයක් හඳුනාගෙන ඇත. ව්‍යාජ වෙබ් අඩවි මගින් ඔබගේ මුරපද, බැංකු තොරතුරු සහ OTP අංක සොරාගැනීමට උත්සාහ කරයි.`
       : verdict === 'SUSPICIOUS'
         ? `මෙම සබැඳිය (${layer1.defangedUrl}) පිළිබඳව සැක සහිත සංඥා කිහිපයක් ඇත. මෙහි සැබෑ මූලාශ්‍රය තහවුරු කර ගන්නා තෙක් කිසිදු පෞද්ගලික හෝ බැංකු තොරතුරක් ඇතුළත් නොකරන්න.`
         : `මෙම සබැඳියෙහි (${layer1.defangedUrl}) මූලික ව්‍යුහාත්මක අවදානමක් හමු නොවීය. එහෙත් පිවිසීමට පෙර නිල වෙබ් ලිපිනය නිවැරදි දැයි පරීක්ෂා කරන්න.`;
@@ -184,7 +245,7 @@ export function runClientFallbackAnalysis({
 
   const whatsappWarning =
     verdict === 'SAFE'
-      ? `SafeLink Check: ${layer1.defangedUrl} passed local structural checks (Score: ${finalScore}/100). Always verify before entering credentials.`
+      ? `SafeLink Check: ${layer1.defangedUrl} passed structural & fallback checks (Score: ${finalScore}/100). Always verify before entering credentials.`
       : `SCAM ALERT / වංචනික අනතුරු ඇඟවීම: Do not open ${layer1.defangedUrl} (Risk: ${finalScore}/100). Never share OTPs or banking details. මෙම සැක සහිත සබැඳිය ක්ලික් නොකරන්න, OTP ලබා නොදෙන්න.`;
 
   return {
@@ -193,6 +254,10 @@ export function runClientFallbackAnalysis({
     scamCategory,
     extractedText: '',
     extractedUrl: '',
+    redirectTrace,
+    domainAge: layer1.domainAge,
+    analysisEngine: 'Local Heuristic Fallback',
+    fallbackReason,
     redFlags,
     explanationEn,
     adviceEn,
