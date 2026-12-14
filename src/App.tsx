@@ -194,10 +194,21 @@ export default function App() {
         const extractedCheck = validateUrlInput(payload.extractedUrl);
         if (extractedCheck.valid) {
           finalLayer1 = runLayer1Heuristics(payload.extractedUrl);
-          const extractedDomainAge = await fetchDomainAge(finalLayer1.normalizedUrl);
-          finalLayer1 = applyDomainAgeToLayer1(finalLayer1, extractedDomainAge);
+          if (payload.domainAge && payload.domainAge.status !== 'UNAVAILABLE') {
+            finalLayer1 = applyDomainAgeToLayer1(finalLayer1, payload.domainAge);
+          } else {
+            const extractedDomainAge = await fetchDomainAge(finalLayer1.normalizedUrl);
+            finalLayer1 = applyDomainAgeToLayer1(finalLayer1, extractedDomainAge);
+          }
           setActiveLayer1(finalLayer1);
         }
+      } else if (
+        payload.domainAge &&
+        payload.domainAge.status !== 'UNAVAILABLE' &&
+        (!finalLayer1.domainAge || finalLayer1.domainAge.status === 'UNAVAILABLE')
+      ) {
+        finalLayer1 = applyDomainAgeToLayer1(finalLayer1, payload.domainAge);
+        setActiveLayer1(finalLayer1);
       }
 
       const timestamp = new Date().toISOString();

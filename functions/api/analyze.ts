@@ -314,6 +314,152 @@ async function traceUrlRedirects(startUrl: string): Promise<RedirectTraceResult>
   }
 }
 
+const DIRECT_TLD_RDAP_BASE_SERVER: Record<string, string> = {
+  com: 'https://rdap.verisign.com/com/v1/',
+  net: 'https://rdap.verisign.com/net/v1/',
+  org: 'https://rdap.publicinterestregistry.org/rdap/',
+  dev: 'https://pubapi.registry.google/rdap/',
+  app: 'https://pubapi.registry.google/rdap/',
+  page: 'https://pubapi.registry.google/rdap/',
+  how: 'https://pubapi.registry.google/rdap/',
+  xyz: 'https://rdap.centralnic.com/xyz/',
+  top: 'https://rdap.zdnsgtld.com/top/',
+  club: 'https://rdap.nic.club/',
+  online: 'https://rdap.radix.host/rdap/',
+  shop: 'https://rdap.gmoregistry.net/rdap/',
+  info: 'https://rdap.identitydigital.services/rdap/',
+  vip: 'https://rdap.nic.vip/',
+  icu: 'https://rdap.nic.icu/',
+  site: 'https://rdap.radix.host/rdap/',
+  store: 'https://rdap.radix.host/rdap/',
+};
+
+function extractRootDomainServer(rawUrl: string): string {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '');
+    if (isIpv4Literal(host) || host.includes(':')) return '';
+    const labels = host.split('.').filter(Boolean);
+    if (labels.length <= 2) return host;
+    const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
+    const multiPart = new Set([
+      'co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'com.lk', 'org.lk', 'gov.lk', 'com.au', 'co.in', 'com.sg', 'co.jp',
+    ]);
+    return labels.slice(-(multiPart.has(lastTwo) ? 3 : 2)).join('.');
+  } catch {
+    return '';
+  }
+}
+
+function formatAgeServer(ageDays: number, regDate: Date, now: Date): string {
+  if (ageDays < 30) return `${ageDays} Day${ageDays === 1 ? '' : 's'} Old`;
+  if (ageDays < 365) {
+    const months = Math.floor(ageDays / 30);
+    const remDays = ageDays % 30;
+    return remDays === 0
+      ? `${months} Month${months === 1 ? '' : 's'} Old`
+      : `${months} Month${months === 1 ? '' : 's'}, ${remDays} Day${remDays === 1 ? '' : 's'} Old`;
+  }
+  let years = now.getUTCFullYear() - regDate.getUTCFullYear();
+  let months = now.getUTCMonth() - regDate.getUTCMonth();
+  if (now.getUTCDate() < regDate.getUTCDate()) months -= 1;
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+  return months > 0
+    ? `${years} Year${years === 1 ? '' : 's'}, ${months} Month${months === 1 ? '' : 's'} Old`
+    : `${years} Year${years === 1 ? '' : 's'} Old`;
+}
+
+async function fetchDomainAgeServer(rawUrl: string): Promise<DomainAgeInput | undefined> {
+  const rootDomain = extractRootDomainServer(rawUrl);
+  if (!rootDomain) return undefined;
+  const tld = rootDomain.split('.').pop()?.toLowerCase() || '';
+  const encoded = encodeURIComponent(rootDomain);
+
+  const endpoints: string[] = [];
+  if (tld && DIRECT_TLD_RDAP_BASE_SERVER[tld]) {
+    endpoints.push(`${DIRECT_TLD_RDAP_BASE_SERVER[tld]}domain/${encoded}`);
+  } else if (tld) {
+    try {
+      const ianaRes = await fetch('https://data.iana.org/rdap/dns.json');
+      if (ianaRes.ok) {
+        const ianaData = (await ianaRes.json()) as { services?: Array<[string[], string[]]> };
+        for (const [tlds, urls] of ianaData.services || []) {
+          if (Array.isArray(tlds) && tlds.some((t) => t.toLowerCase() === tld) && urls?.[0]) {
+            const base = urls[0].endsWith('/') ? urls[0] : `${urls[0]}/`;
+            endpoints.push(`${base}domain/${encoded}`);
+            break;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  endpoints.push(`https://rdap.org/domain/${encoded}`);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    for (const endpoint of endpoints) {
+      try {
+        const res = await fetch(endpoint, { method: 'GET', signal: controller.signal });
+        if (!res.ok) continue;
+        const data = (await res.json()) as { events?: Array<{ eventAction?: string; eventDate?: string }> };
+        const regEvent = (data.events || []).find(
+          (ev) => typeof ev?.eventAction === 'string' && ev.eventAction.toLowerCase() === 'registration'
+        );
+        if (!regEvent?.eventDate) continue;
+        const regDate = new Date(regEvent.eventDate);
+        if (Number.isNaN(regDate.getTime())) continue;
+
+        const now = new Date();
+        const ageDays = Math.max(0, Math.floor((now.getTime() - regDate.getTime()) / (1000 * 60 * 60 * 24)));
+        const registeredDate = regDate.toISOString().slice(0, 10);
+        const formattedAge = formatAgeServer(ageDays, regDate, now);
+
+        if (ageDays < 30) {
+          return {
+            domain: rootDomain,
+            status: 'CRITICAL',
+            badgeLabel: 'CRITICAL: NEW DOMAIN',
+            ageDays,
+            formattedAge,
+            registeredDate,
+            summaryForAi: `Domain Age: ${ageDays} day${ageDays === 1 ? '' : 's'} old (${formattedAge}), Registered on ${registeredDate}. CRITICAL: Brand New Domain (< 30 days old).`,
+          };
+        }
+        if (ageDays <= 180) {
+          return {
+            domain: rootDomain,
+            status: 'WARNING',
+            badgeLabel: 'WARNING: RECENT',
+            ageDays,
+            formattedAge,
+            registeredDate,
+            summaryForAi: `Domain Age: ${ageDays} days old (${formattedAge}), Registered on ${registeredDate}. WARNING: Recently Registered Domain (30-180 days).`,
+          };
+        }
+        return {
+          domain: rootDomain,
+          status: 'TRUSTED',
+          badgeLabel: 'TRUSTED: ESTABLISHED',
+          ageDays,
+          formattedAge,
+          registeredDate,
+          summaryForAi: `Domain Age: ${ageDays} days old (${formattedAge}), Registered on ${registeredDate}. TRUSTED: Established Domain (> 180 days).`,
+        };
+      } catch {
+        // try next endpoint
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return undefined;
+}
+
 const SYSTEM_INSTRUCTION = `You are a senior cybersecurity threat analyst specializing in phishing detection, multimodal scam screenshot forensics, social engineering, and consumer scam prevention—with deep expertise in both Sri Lankan scams and global phishing campaigns.
 
 Regional & Global Threat Knowledge:
@@ -564,7 +710,21 @@ Redirect Tracer Findings:
 - Tracer Note: ${redirectTrace.note || 'None'}`
     : '';
 
-  const domainAge = layer1.domainAge;
+  let domainAge = layer1.domainAge;
+  if (rawUrl && (!domainAge || domainAge.status === 'UNAVAILABLE')) {
+    const serverAge = await fetchDomainAgeServer(rawUrl);
+    if (serverAge) {
+      domainAge = {
+        ...serverAge,
+        sinhalaNote:
+          serverAge.status === 'CRITICAL'
+            ? `අවවාදයයි: මෙම වෙබ් අඩවිය සාදා ඇත්තේ දින ${serverAge.ageDays}කට පෙරය. වංචනික සයිට් බොහොමයක් මෙලෙස අලුතින් සාදයි.`
+            : serverAge.status === 'WARNING'
+              ? `සැලකිලිමත් වන්න: මෙම වෙබ් අඩවිය ලියාපදිංචි කර ඇත්තේ මෑතකදීය (${serverAge.formattedAge}). නිල වෙබ් ලිපිනය නිවැරදි දැයි පරීක්ෂා කරන්න.`
+              : `මෙම වෙබ් අඩවිය දිගු කාලයක සිට පවතින වසමකි (${serverAge.formattedAge}). කෙසේ වෙතත් සම්පූර්ණ වෙබ් ලිපිනය නිවැරදි දැයි සැමවිටම පරීක්ෂා කරන්න.`,
+      } as DomainAgeInput;
+    }
+  }
   const domainAgeSection = domainAge
     ? `
 Live RDAP Domain Age & Registration Evidence:
@@ -727,6 +887,20 @@ Return a structured JSON threat analysis strictly matching the schema.`;
       const parsedExtracted = new URL(extractedUrl);
       if (parsedExtracted.protocol === 'http:' || parsedExtracted.protocol === 'https:') {
         redirectTrace = await traceUrlRedirects(parsedExtracted.toString());
+        if (!domainAge || domainAge.status === 'UNAVAILABLE') {
+          const serverAge = await fetchDomainAgeServer(parsedExtracted.toString());
+          if (serverAge) {
+            domainAge = {
+              ...serverAge,
+              sinhalaNote:
+                serverAge.status === 'CRITICAL'
+                  ? `අවවාදයයි: මෙම වෙබ් අඩවිය සාදා ඇත්තේ දින ${serverAge.ageDays}කට පෙරය. වංචනික සයිට් බොහොමයක් මෙලෙස අලුතින් සාදයි.`
+                  : serverAge.status === 'WARNING'
+                    ? `සැලකිලිමත් වන්න: මෙම වෙබ් අඩවිය ලියාපදිංචි කර ඇත්තේ මෑතකදීය (${serverAge.formattedAge}). නිල වෙබ් ලිපිනය නිවැරදි දැයි පරීක්ෂා කරන්න.`
+                    : `මෙම වෙබ් අඩවිය දිගු කාලයක සිට පවතින වසමකි (${serverAge.formattedAge}). කෙසේ වෙතත් සම්පූර්ණ වෙබ් ලිපිනය නිවැරදි දැයි සැමවිටම පරීක්ෂා කරන්න.`,
+            } as DomainAgeInput;
+          }
+        }
       }
     } catch {
       // Ignore non-URL extracted values
@@ -741,6 +915,7 @@ Return a structured JSON threat analysis strictly matching the schema.`;
       typeof parsedJson.extractedText === 'string' ? parsedJson.extractedText.trim() : '',
     extractedUrl,
     redirectTrace,
+    domainAge,
     redFlags: Array.isArray(parsedJson.redFlags) ? parsedJson.redFlags : [],
     explanationEn: parsedJson.explanationEn || '',
     adviceEn: parsedJson.adviceEn || '',

@@ -5,6 +5,7 @@ import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import { fetchDomainAge } from './src/utils/rdapChecker';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -547,7 +548,10 @@ Redirect Tracer Findings:
 - Tracer Note: ${redirectTrace.note || 'None'}`
     : '';
 
-  const domainAge = layer1.domainAge;
+  let domainAge = layer1.domainAge;
+  if (rawUrl && (!domainAge || domainAge.status === 'UNAVAILABLE')) {
+    domainAge = await fetchDomainAge(rawUrl);
+  }
   const domainAgeSection = domainAge
     ? `
 Live RDAP Domain Age & Registration Evidence:
@@ -652,6 +656,9 @@ Return a structured JSON threat analysis strictly matching the schema.`;
         const parsedExtracted = new URL(extractedUrl);
         if (parsedExtracted.protocol === 'http:' || parsedExtracted.protocol === 'https:') {
           redirectTrace = await traceUrlRedirects(parsedExtracted.toString());
+          if (!domainAge || domainAge.status === 'UNAVAILABLE') {
+            domainAge = await fetchDomainAge(parsedExtracted.toString());
+          }
         }
       } catch {
         // Ignore non-URL extracted values
@@ -665,6 +672,7 @@ Return a structured JSON threat analysis strictly matching the schema.`;
       extractedText: typeof parsedJson.extractedText === 'string' ? parsedJson.extractedText.trim() : '',
       extractedUrl,
       redirectTrace,
+      domainAge,
       redFlags: Array.isArray(parsedJson.redFlags) ? parsedJson.redFlags : [],
       explanationEn: parsedJson.explanationEn || '',
       adviceEn: parsedJson.adviceEn || '',
