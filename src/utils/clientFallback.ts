@@ -86,6 +86,116 @@ export function runClientFallbackAnalysis({
     };
   }
 
+  if (layer1.isTextOnly) {
+    let textScore = 10;
+    const textRedFlags: string[] = [];
+    const suffix = isAiErrorFallback ? 'Heuristic Fallback' : 'Preview Heuristic';
+
+    const hasUrgency =
+      /\b(urgent|immediately|verify|suspended|blocked|locked|expire|24\s*hours?|2\s*hours?|act\s*now|final\s*notice)\b/i.test(
+        message
+      );
+    const hasCredentialRequest =
+      /\b(otp|pin|cvv|password|passcode|kyc|card\s*details|bank\s*account|login)\b/i.test(message);
+    const hasFeeOrPrize =
+      /\b(customs|clearance\s*fee|parcel|redelivery|winner|prize|lottery|claim|reward|refund|loan)\b/i.test(
+        message
+      );
+
+    if (hasUrgency) {
+      textScore += 28;
+      textRedFlags.push(
+        'Uses high-pressure urgency or account-suspension threats to rush victims without verifying.'
+      );
+    }
+    if (hasCredentialRequest) {
+      textScore += 34;
+      textRedFlags.push(
+        'Requests or lures sensitive credentials such as OTP codes, PINs, passwords, KYC, or card details.'
+      );
+    }
+    if (hasFeeOrPrize) {
+      textScore += 22;
+      textRedFlags.push(
+        'Contains customs fee, held-parcel, lottery, or prize-claim social engineering triggers.'
+      );
+    }
+
+    let mentionedBrand: string | null = null;
+    for (const brand of BRAND_DOMAIN_MAP) {
+      if (lowerMsg.includes(brand.keyword)) {
+        mentionedBrand = brand.label;
+        if (hasUrgency || hasCredentialRequest || hasFeeOrPrize) {
+          textScore += 18;
+          textRedFlags.push(
+            `Impersonates or references ${brand.label} alongside classic phishing/scam triggers.`
+          );
+        } else {
+          textRedFlags.push(
+            `Mentions ${brand.label}. Always confirm messages directly inside the official app or website.`
+          );
+        }
+        break;
+      }
+    }
+
+    const finalTextScore = Math.max(0, Math.min(100, textScore));
+    const textVerdict =
+      finalTextScore <= 30 ? 'SAFE' : finalTextScore <= 70 ? 'SUSPICIOUS' : 'HIGH RISK / PHISHING';
+
+    if (textRedFlags.length === 0) {
+      textRedFlags.push(
+        'No urgency threats, OTP/PIN requests, or known bank/courier scam phrases were detected in this text.'
+      );
+    }
+
+    const scamCategory =
+      textVerdict === 'HIGH RISK / PHISHING'
+        ? mentionedBrand
+          ? `Suspected ${mentionedBrand} Message Scam (${suffix})`
+          : `High-Risk Scam Message (${suffix})`
+        : textVerdict === 'SUSPICIOUS'
+          ? `Suspicious Message Content (${suffix})`
+          : `Low-Risk Message Text (${suffix})`;
+
+    return {
+      riskScore: finalTextScore,
+      verdict: textVerdict,
+      scamCategory,
+      extractedText: '',
+      extractedUrl: '',
+      redirectTrace,
+      domainAge: layer1.domainAge,
+      analysisEngine: 'Local Heuristic Fallback',
+      fallbackReason,
+      redFlags: textRedFlags,
+      explanationEn:
+        textVerdict === 'HIGH RISK / PHISHING'
+          ? 'Fallback message heuristics detected strong social engineering and scam patterns (such as urgency threats, OTP/KYC lures, or fake brand alerts). Do not reply, call unknown numbers in the message, or share sensitive codes.'
+          : textVerdict === 'SUSPICIOUS'
+            ? 'This message contains warning signs commonly seen in SMS or WhatsApp scams. Verify the sender independently using an official phone number or app before taking action.'
+            : 'No obvious phishing or scam wording was found in this message text. Still remain cautious with unexpected requests for money or personal information.',
+      adviceEn:
+        textVerdict === 'SAFE'
+          ? 'Stay cautious with unexpected requests and never share OTPs, PINs, or card details over SMS or WhatsApp.'
+          : 'Do not reply, send money, or share OTPs, PINs, or passwords. Contact the official bank or company directly through their verified hotline.',
+      explanationSi:
+        textVerdict === 'HIGH RISK / PHISHING'
+          ? 'මෙම පණිවිඩය තුළ වංචනික ලක්ෂණ (හදිසි තර්ජන, OTP/PIN ඉල්ලීම්, හෝ ව්‍යාජ බැංකු/පාර්සල් දැනුම්දීම්) හඳුනාගෙන ඇත. මෙවැනි පණිවිඩවලට පිළිතුරු දීමෙන් හෝ කිසිදු රහස්‍ය අංකයක් ලබා දීමෙන් වළකින්න.'
+          : textVerdict === 'SUSPICIOUS'
+            ? 'මෙම පණිවිඩයේ සැක සහිත වචන හෝ වංචනික ලක්ෂණ කිහිපයක් ඇත. නිල දුරකථන අංකයකින් හෝ නිල යෙදුමෙන් තහවුරු කර ගන්නා තෙක් කිසිදු පියවරක් නොගන්න.'
+            : 'මෙම පණිවිඩය තුළ ප්‍රබල වංචනික වචන හමු නොවීය. එහෙත් නොදන්නා අය සමඟ මුදල් හෝ පෞද්ගලික තොරතුරු හුවමාරු කිරීමේදී සැලකිලිමත් වන්න.',
+      adviceSi:
+        textVerdict === 'SAFE'
+          ? 'කිසිවිටෙකත් OTP, PIN හෝ බැංකු කාඩ්පත් තොරතුරු SMS හෝ WhatsApp හරහා ලබා නොදෙන්න.'
+          : 'මෙම පණිවිඩයට පිළිතුරු නොදෙන්න; OTP, මුරපද හෝ මුදල් ලබා දීමෙන් වළකින්න. නිල බැංකු හෝ ආයතනික දුරකථන අංකයෙන් විමසා තහවුරු කරගන්න.',
+      whatsappWarning:
+        textVerdict === 'SAFE'
+          ? `SafeLink Check: Message text passed basic heuristic screening (Score: ${finalTextScore}/100). Always stay cautious with OTPs and personal details.`
+          : `SCAM ALERT / වංචනික අනතුරු ඇඟවීම: Suspicious SMS/WhatsApp message detected (Risk: ${finalTextScore}/100). Do NOT reply or share OTPs/PINs. සැක සහිත පණිවිඩවලට පිළිතුරු නොදෙන්න, OTP ලබා නොදෙන්න.`,
+    };
+  }
+
   let score = 8;
   const redFlags: string[] = [];
 

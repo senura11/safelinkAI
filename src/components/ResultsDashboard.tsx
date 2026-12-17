@@ -198,6 +198,10 @@ export function ResultsDashboard({
       : layer1.defangedUrl
     : layer1.defangedUrl;
 
+  const hasCopyableUrl = Boolean(
+    (!layer1.isScreenshotOnly && !layer1.isTextOnly) || layer2?.extractedUrl
+  );
+
   const whatsappText =
     layer2?.whatsappWarning ||
     `Security Alert (${layer2?.verdict ?? 'WARNING'}): Do not open ${defangedCopyTarget}. Risk score: ${score}/100.`;
@@ -222,7 +226,9 @@ export function ResultsDashboard({
             <div className="text-sm leading-relaxed text-emerald-300">
               {layer1.isScreenshotOnly
                 ? 'Inspecting uploaded screenshot with Multimodal AI Vision & tracing any links...'
-                : `Layer 1 heuristics complete (${flaggedCount} signal${flaggedCount === 1 ? '' : 's'} flagged). Tracing redirects & running AI threat analysis...`}
+                : layer1.isTextOnly
+                  ? `Message heuristics complete (${flaggedCount} signal${flaggedCount === 1 ? '' : 's'} flagged). Running AI social-engineering analysis...`
+                  : `Layer 1 heuristics complete (${flaggedCount} signal${flaggedCount === 1 ? '' : 's'} flagged). Tracing redirects & running AI threat analysis...`}
             </div>
           </div>
         ) : (
@@ -326,23 +332,25 @@ export function ResultsDashboard({
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={() => handleCopy(defangedCopyTarget, 'defanged')}
-                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-[#050505]/90 px-3.5 py-2.5 text-xs font-medium text-neutral-200 transition-colors hover:border-emerald-400/60 hover:bg-[#141414] whitespace-nowrap shrink-0"
-              >
-                {copiedDefanged ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    <span className="text-emerald-300">Copied Defanged URL</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-                    <span>Copy Defanged URL</span>
-                  </>
-                )}
-              </button>
+              {hasCopyableUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleCopy(defangedCopyTarget, 'defanged')}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-[#050505]/90 px-3.5 py-2.5 text-xs font-medium text-neutral-200 transition-colors hover:border-emerald-400/60 hover:bg-[#141414] whitespace-nowrap shrink-0"
+                >
+                  {copiedDefanged ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      <span className="text-emerald-300">Copied Defanged URL</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                      <span>Copy Defanged URL</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -392,7 +400,7 @@ export function ResultsDashboard({
       </div>
 
       {/* Live RDAP Domain Age & Registration Card */}
-      {(layer1.domainAge || (isLoadingLayer2 && !layer1.isScreenshotOnly)) && (
+      {(layer1.domainAge || (isLoadingLayer2 && !layer1.isScreenshotOnly && !layer1.isTextOnly)) && (
         <div
           aria-label="Domain Age and Registration Checker"
           className={`rounded-xl border bg-[#0d0d0d]/85 backdrop-blur-sm p-4 sm:p-6 ${
@@ -618,7 +626,9 @@ export function ResultsDashboard({
               Technical Breakdown
             </span>
             <span className="text-xs text-neutral-400">
-              Layer 1 Instant URL Heuristics
+              {layer1.isTextOnly
+                ? 'Layer 1 Message & Social Engineering Heuristics'
+                : 'Layer 1 Instant URL Heuristics'}
               {redirectTrace?.redirected ? ' & Redirect Trace' : ''} ·{' '}
               <span
                 className={
@@ -629,7 +639,9 @@ export function ResultsDashboard({
                   ? 'Screenshot Vision Inspection'
                   : flaggedCount > 0
                     ? `${flaggedCount} warning signal${flaggedCount === 1 ? '' : 's'} detected`
-                    : 'All 6 structural checks passed'}
+                    : layer1.isTextOnly
+                      ? 'All 4 message checks passed'
+                      : 'All 6 structural checks passed'}
               </span>
             </span>
           </div>

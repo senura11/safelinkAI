@@ -11,19 +11,21 @@ import { AboutDeveloperModal } from './components/AboutDeveloperModal';
 import { BootSplashScreen } from './components/BootSplashScreen';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { MatrixRainBackground } from './components/MatrixRainBackground';
-import { QrScannerModal } from './components/QrScannerModal';
 import { ResultsDashboard } from './components/ResultsDashboard';
 import { ScannerForm } from './components/ScannerForm';
 import type {
   Layer1Result,
   Layer2Result,
   SamplePreset,
+  ScanInputMode,
   ScanRecord,
 } from './types/scanner';
 import { runClientFallbackAnalysis } from './utils/clientFallback';
 import {
   applyDomainAgeToLayer1,
   createScreenshotOnlyLayer1,
+  createTextOnlyLayer1,
+  extractFirstUrlFromText,
   runLayer1Heuristics,
   validateUrlInput,
 } from './utils/heuristics';
@@ -43,6 +45,14 @@ interface UploadedScreenshot {
   sizeBytes: number;
 }
 
+interface ScanOverride {
+  mode: ScanInputMode;
+  url?: string;
+  message?: string;
+  qrPayload?: string;
+  screenshot?: UploadedScreenshot | null;
+}
+
 const ALLOWED_SCREENSHOT_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -52,12 +62,14 @@ const ALLOWED_SCREENSHOT_TYPES = new Set([
 const MAX_SCREENSHOT_BYTES = 6 * 1024 * 1024;
 
 export default function App() {
+  const [scanMode, setScanMode] = useState<ScanInputMode>('url');
   const [urlInput, setUrlInput] = useState('');
   const [messageInput, setMessageInput] = useState('');
+  const [qrPayload, setQrPayload] = useState('');
+  const [screenshot, setScreenshot] = useState<UploadedScreenshot | null>(null);
+
   const [validationError, setValidationError] = useState<string | null>(null);
   const [canPrependProtocol, setCanPrependProtocol] = useState(false);
-
-  const [screenshot, setScreenshot] = useState<UploadedScreenshot | null>(null);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
 
   const [isScanning, setIsScanning] = useState(false);
@@ -72,7 +84,6 @@ export default function App() {
   const [showBootSplash, setShowBootSplash] = useState(true);
   const [history, setHistory] = useState<ScanRecord[]>([]);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
-  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [isAboutOpen, setIsAboutOpen] = useState(false);
 
   const handleBootComplete = useCallback(() => {
@@ -83,22 +94,33 @@ export default function App() {
     setHistory(loadScanHistory());
   }, []);
 
-  const executeScan = async (
-    targetUrl: string,
-    targetMessage: string,
-    includeScreenshot = true
-  ) => {
-    const trimmedUrl = targetUrl.trim();
-    const attachedScreenshot = includeScreenshot ? screenshot : null;
-
-    if (!trimmedUrl && !attachedScreenshot) {
-      setValidationError('Paste a URL or upload a scam screenshot before scanning.');
+  const handleModeChange = useCallback(
+    (nextMode: ScanInputMode) => {
+      if (nextMode === scanMode || isScanning) return;
+      setScanMode(nextMode);
+      // Strictly isolate one input method per scan by clearing inactive inputs
+      setUrlInput('');
+      setMessageInput('');
+      setQrPayload('');
+      setScreenshot(null);
+      setScreenshotError(null);
+      setValidationError(null);
       setCanPrependProtocol(false);
-      return;
-    }
+      setApiError(null);
+      setFallbackNotice(null);
+    },
+    [scanMode, isScanning]
+  );
 
+  const executeScan = async (override?: ScanOverride) => {
+    const activeMode = override?.mode ?? scanMode;
+    let urlToAnalyze = '';
+    let messageToAnalyze = '';
+    let attachedScreenshot: UploadedScreenshot | null = null;
     let layer1: Layer1Result;
-    if (trimmedUrl) {
+
+    if (activeMode === 'url') {
+      const trimmedUrl = (override?.url ?? urlInput).trim();
       const validation = validateUrlInput(trimmedUrl);
       if (!validation.valid) {
         setValidationError(validation.error || 'Please enter a valid URL.');
@@ -106,8 +128,53 @@ export default function App() {
         return;
       }
       layer1 = runLayer1Heuristics(trimmedUrl);
+      urlToAnalyze = layer1.normalizedUrl;
+    } else if (activeMode === 'text') {
+      const trimmedMessage = (override?.message ?? messageInput).trim();
+      if (trimmedMessage.length < 4) {
+        setValidationError('Paste an SMS, WhatsApp, or email message before scanning.');
+        setCanPrependProtocol(false);
+        return;
+      }
+      messageToAnalyze = trimmedMessage;
+      const embeddedUrl = extractFirstUrlFromText(trimmedMessage);
+      if (embeddedUrl) {
+        layer1 = { ...runLayer1Heuristics(embeddedUrl), inputMode: 'text' };
+        urlToAnalyze = layer1.normalizedUrl;
+      } else {
+        layer1 = createTextOnlyLayer1(trimmedMessage, 'text');
+      }
+    } else if (activeMode === 'screenshot') {
+      attachedScreenshot = override?.screenshot !== undefined ? override.screenshot : screenshot;
+      if (!attachedScreenshot) {
+        setValidationError('Upload a scam screenshot image before scanning.');
+        setCanPrependProtocol(false);
+        return;
+      }
+      layer1 = createScreenshotOnlyLayer1(attachedScreenshot.name);
     } else {
-      layer1 = createScreenshotOnlyLayer1(attachedScreenshot?.name);
+      // activeMode === 'qr'
+      const trimmedQr = (override?.qrPayload ?? qrPayload).trim();
+      if (!trimmedQr) {
+        setValidationError('Upload a QR code image or scan one with your camera first.');
+        setCanPrependProtocol(false);
+        return;
+      }
+      const directUrlCheck = validateUrlInput(trimmedQr);
+      if (directUrlCheck.valid) {
+        layer1 = { ...runLayer1Heuristics(trimmedQr), inputMode: 'qr' };
+        urlToAnalyze = layer1.normalizedUrl;
+      } else {
+        const embeddedUrl = extractFirstUrlFromText(trimmedQr);
+        if (embeddedUrl) {
+          layer1 = { ...runLayer1Heuristics(embeddedUrl), inputMode: 'qr' };
+          urlToAnalyze = layer1.normalizedUrl;
+          messageToAnalyze = trimmedQr;
+        } else {
+          layer1 = createTextOnlyLayer1(trimmedQr, 'qr');
+          messageToAnalyze = trimmedQr;
+        }
+      }
     }
 
     setValidationError(null);
@@ -122,8 +189,8 @@ export default function App() {
     setIsScanning(true);
 
     try {
-      if (trimmedUrl) {
-        const domainAge = await fetchDomainAge(layer1.normalizedUrl);
+      if (urlToAnalyze) {
+        const domainAge = await fetchDomainAge(urlToAnalyze);
         layer1 = applyDomainAgeToLayer1(layer1, domainAge);
         setActiveLayer1(layer1);
       }
@@ -144,8 +211,8 @@ export default function App() {
           signal: clientController.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            url: trimmedUrl ? layer1.normalizedUrl : '',
-            message: targetMessage.trim(),
+            url: urlToAnalyze,
+            message: messageToAnalyze,
             imageBase64: attachedScreenshot ? attachedScreenshot.base64 : undefined,
             imageMimeType: attachedScreenshot ? attachedScreenshot.mimeType : undefined,
             layer1: {
@@ -219,8 +286,8 @@ export default function App() {
 
       if (shouldUseFallback || !payload) {
         payload = runClientFallbackAnalysis({
-          url: trimmedUrl ? layer1.normalizedUrl : '',
-          message: targetMessage.trim(),
+          url: urlToAnalyze,
+          message: messageToAnalyze,
           layer1,
           hasScreenshot: Boolean(attachedScreenshot),
           redirectTrace: serverRedirectTrace,
@@ -236,7 +303,7 @@ export default function App() {
       if (layer1.isScreenshotOnly && payload.extractedUrl) {
         const extractedCheck = validateUrlInput(payload.extractedUrl);
         if (extractedCheck.valid) {
-          finalLayer1 = runLayer1Heuristics(payload.extractedUrl);
+          finalLayer1 = { ...runLayer1Heuristics(payload.extractedUrl), inputMode: 'screenshot' };
           if (payload.domainAge && payload.domainAge.status !== 'UNAVAILABLE') {
             finalLayer1 = applyDomainAgeToLayer1(finalLayer1, payload.domainAge);
           } else {
@@ -261,8 +328,12 @@ export default function App() {
       const record: ScanRecord = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         timestamp,
-        url: finalLayer1.normalizedUrl || `Screenshot: ${attachedScreenshot?.name ?? 'Image'}`,
-        message: targetMessage.trim(),
+        url:
+          finalLayer1.normalizedUrl ||
+          (attachedScreenshot
+            ? `Screenshot: ${attachedScreenshot.name}`
+            : finalLayer1.defangedUrl),
+        message: messageToAnalyze,
         screenshotName: attachedScreenshot?.name,
         layer1: finalLayer1,
         layer2: payload,
@@ -274,8 +345,8 @@ export default function App() {
           ? err.message
           : 'AI threat analysis encountered an unexpected error.';
       const fallbackPayload = runClientFallbackAnalysis({
-        url: trimmedUrl ? layer1.normalizedUrl : '',
-        message: targetMessage.trim(),
+        url: urlToAnalyze,
+        message: messageToAnalyze,
         layer1,
         hasScreenshot: Boolean(attachedScreenshot),
         fallbackReason: fallbackMsg,
@@ -291,7 +362,7 @@ export default function App() {
 
   const handleFormSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    void executeScan(urlInput, messageInput, true);
+    void executeScan();
   };
 
   const handleUrlChange = (value: string) => {
@@ -301,6 +372,20 @@ export default function App() {
       setCanPrependProtocol(false);
     }
   };
+
+  const handleMessageChange = (value: string) => {
+    setMessageInput(value);
+    if (validationError) {
+      setValidationError(null);
+      setCanPrependProtocol(false);
+    }
+  };
+
+  const handleQrPayloadChange = useCallback((payload: string) => {
+    setQrPayload(payload);
+    setValidationError(null);
+    setCanPrependProtocol(false);
+  }, []);
 
   const handlePrependProtocol = (scheme: 'https://' | 'http://') => {
     const cleaned = urlInput.trim();
@@ -353,27 +438,27 @@ export default function App() {
   };
 
   const handleSelectSample = (preset: SamplePreset) => {
-    setUrlInput(preset.url);
-    setMessageInput(preset.message);
+    setScanMode(preset.mode);
+    setUrlInput(preset.mode === 'url' ? preset.url : '');
+    setMessageInput(preset.mode === 'text' ? preset.message : '');
+    setQrPayload('');
     setScreenshot(null);
     setScreenshotError(null);
     setValidationError(null);
     setCanPrependProtocol(false);
-    void executeScan(preset.url, preset.message, false);
-  };
-
-  const handleExtractQrUrl = (extractedUrl: string, autoScan: boolean) => {
-    setUrlInput(extractedUrl);
-    setValidationError(null);
-    setCanPrependProtocol(false);
-    if (autoScan) {
-      void executeScan(extractedUrl, messageInput, false);
-    }
+    void executeScan({
+      mode: preset.mode,
+      url: preset.mode === 'url' ? preset.url : '',
+      message: preset.mode === 'text' ? preset.message : '',
+      qrPayload: '',
+      screenshot: null,
+    });
   };
 
   const handleClearAll = () => {
     setUrlInput('');
     setMessageInput('');
+    setQrPayload('');
     setScreenshot(null);
     setScreenshotError(null);
     setValidationError(null);
@@ -387,8 +472,20 @@ export default function App() {
   };
 
   const handleSelectHistoryRecord = (record: ScanRecord) => {
-    setUrlInput(record.layer1.isScreenshotOnly ? '' : record.url);
-    setMessageInput(record.message);
+    const inferredMode: ScanInputMode =
+      record.layer1.inputMode ??
+      (record.layer1.isScreenshotOnly
+        ? 'screenshot'
+        : record.layer1.isTextOnly
+          ? 'text'
+          : 'url');
+
+    setScanMode(inferredMode);
+    setUrlInput(inferredMode === 'url' ? record.layer1.normalizedUrl || record.url : '');
+    setMessageInput(inferredMode === 'text' ? record.message : '');
+    setQrPayload(
+      inferredMode === 'qr' ? record.layer1.normalizedUrl || record.message || record.url : ''
+    );
     setScreenshot(null);
     setScreenshotError(null);
     setValidationError(null);
@@ -480,29 +577,32 @@ export default function App() {
             SafeLink AI - Phishing &amp; Scam Detector
           </h1>
           <p className="text-base leading-relaxed text-neutral-300">
-            Inspect suspicious links, scam screenshots, SMS alerts, WhatsApp messages, and QR codes
-            before you click. Combines instant URL heuristics, redirect unmasking, and AI threat
-            analysis in English and සිංහල.
+            Inspect suspicious links, SMS or WhatsApp messages, scam screenshots, and QR codes
+            before you click. Combines instant URL heuristics, live RDAP domain age, redirect
+            unmasking, and AI threat analysis in English and සිංහල.
           </p>
         </div>
 
-        {/* Input & Sample Presets */}
+        {/* Dedicated Single-Mode Scanner Form */}
         <ScannerForm
+          scanMode={scanMode}
           url={urlInput}
           message={messageInput}
+          qrPayload={qrPayload}
           isScanning={isScanning}
           validationError={validationError}
           canPrependProtocol={canPrependProtocol}
           screenshot={screenshot}
           screenshotError={screenshotError}
+          onModeChange={handleModeChange}
           onUrlChange={handleUrlChange}
-          onMessageChange={setMessageInput}
+          onMessageChange={handleMessageChange}
+          onQrPayloadChange={handleQrPayloadChange}
           onPrependProtocol={handlePrependProtocol}
           onScreenshotSelect={handleScreenshotSelect}
           onClearScreenshot={handleClearScreenshot}
           onScan={handleFormSubmit}
           onSelectSample={handleSelectSample}
-          onOpenQrModal={() => setIsQrModalOpen(true)}
           onClearAll={handleClearAll}
         />
 
@@ -568,7 +668,7 @@ export default function App() {
           />
         )}
 
-        {/* Detection Architecture Overview (Shown clearly for reference & zero-state clarity) */}
+        {/* Detection Architecture Overview */}
         <section
           id="how-it-works"
           aria-label="How Dual-Layer Detection Works"
@@ -627,13 +727,6 @@ export default function App() {
 
       {/* About Developer Modal */}
       <AboutDeveloperModal isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
-
-      {/* QR Code Scanner Modal */}
-      <QrScannerModal
-        isOpen={isQrModalOpen}
-        onClose={() => setIsQrModalOpen(false)}
-        onExtractUrl={handleExtractQrUrl}
-      />
 
       {/* Local Scan History Drawer */}
       <HistoryDrawer

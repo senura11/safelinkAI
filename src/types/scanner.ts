@@ -22,7 +22,10 @@ export interface DomainAgeResult {
   unavailableReason?: string;
 }
 
+export type ScanInputMode = 'url' | 'text' | 'screenshot' | 'qr';
+
 export interface Layer1Result {
+  inputMode?: ScanInputMode;
   normalizedUrl: string;
   defangedUrl: string;
   protocol: string;
@@ -38,6 +41,7 @@ export interface Layer1Result {
   checks: HeuristicCheckItem[];
   flagsTriggered: string[];
   isScreenshotOnly?: boolean;
+  isTextOnly?: boolean;
   domainAge?: DomainAgeResult;
 }
 
@@ -91,6 +95,7 @@ export interface SamplePreset {
   id: string;
   label: string;
   category: string;
+  mode: 'url' | 'text';
   url: string;
   message: string;
   tone: 'danger' | 'warn' | 'safe';

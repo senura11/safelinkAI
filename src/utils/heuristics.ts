@@ -254,6 +254,7 @@ export function runLayer1Heuristics(rawUrl: string): Layer1Result {
     .map((item) => `${item.label}: ${item.value}`);
 
   return {
+    inputMode: 'url',
     normalizedUrl: parsed.toString(),
     defangedUrl: defangUrl(parsed.toString()),
     protocol,
@@ -271,8 +272,110 @@ export function runLayer1Heuristics(rawUrl: string): Layer1Result {
   };
 }
 
+export function extractFirstUrlFromText(rawText: string): string | null {
+  const match = rawText.match(/https?:\/\/[^\s"'<>()]+/i);
+  if (!match) return null;
+  // Strip trailing punctuation often glued to URLs in SMS/WhatsApp prose
+  const cleaned = match[0].replace(/[.,;:!?)\]]+$/, '');
+  const check = validateUrlInput(cleaned);
+  return check.valid ? cleaned : null;
+}
+
+export function defangTextPreview(rawText: string, maxLen = 90): string {
+  const collapsed = rawText.replace(/\s+/g, ' ').trim();
+  const defanged = collapsed.replace(/https?:\/\/[^\s"'<>()]+/gi, (m) => defangUrl(m));
+  if (defanged.length <= maxLen) return defanged;
+  return `${defanged.slice(0, maxLen - 1)}…`;
+}
+
+export function createTextOnlyLayer1(
+  rawText: string,
+  inputMode: 'text' | 'qr' = 'text'
+): Layer1Result {
+  const trimmed = rawText.trim();
+  const hasUrgency =
+    /\b(urgent|immediately|verify|suspended|blocked|locked|expire|24\s*hours?|2\s*hours?|act\s*now|final\s*notice)\b/i.test(
+      trimmed
+    );
+  const hasCredentialLure =
+    /\b(otp|pin|cvv|password|passcode|kyc|card\s*details|bank\s*account|login|sign\s*in)\b/i.test(
+      trimmed
+    );
+  const hasFinancialLure =
+    /\b(customs|clearance\s*fee|parcel|redelivery|winner|prize|lottery|claim|reward|refund|loan|transfer)\b/i.test(
+      trimmed
+    );
+  const hasBrandMention =
+    /\b(sampath|vishwa|boc|bank\s*of\s*ceylon|combank|commercial\s*bank|hnb|seylan|nsb|dialog|mobitel|sl\s*post|sri\s*lanka\s*post|daraz|paypal|amazon|netflix|dhl|fedex)\b/i.test(
+      trimmed
+    );
+
+  const checks: HeuristicCheckItem[] = [
+    {
+      id: 'text-urgency',
+      label: 'Urgency & Pressure Tactics',
+      status: hasUrgency ? 'fail' : 'pass',
+      value: hasUrgency ? 'Pressure Language Detected' : 'None Detected',
+      detail: hasUrgency
+        ? 'Contains time-pressure or account-suspension wording commonly used to force hasty clicks.'
+        : 'No classic urgency or deadline-threat keywords detected.',
+    },
+    {
+      id: 'text-credentials',
+      label: 'OTP / Password / Card Lure',
+      status: hasCredentialLure ? 'fail' : 'pass',
+      value: hasCredentialLure ? 'Sensitive Info Requested' : 'None Detected',
+      detail: hasCredentialLure
+        ? 'References OTP codes, PINs, KYC updates, passwords, or payment details.'
+        : 'No explicit request for OTPs, PINs, or login credentials detected.',
+    },
+    {
+      id: 'text-financial',
+      label: 'Fee / Prize / Parcel Hook',
+      status: hasFinancialLure ? 'warn' : 'pass',
+      value: hasFinancialLure ? 'Financial / Delivery Lure' : 'None Detected',
+      detail: hasFinancialLure
+        ? 'Mentions customs fees, held parcels, prizes, or sudden financial claims.'
+        : 'No delivery-fee, prize, or financial-claim hook detected.',
+    },
+    {
+      id: 'text-brand',
+      label: 'Brand & Institution Mention',
+      status: hasBrandMention ? 'warn' : 'pass',
+      value: hasBrandMention ? 'Known Brand Referenced' : 'No Major Brand Named',
+      detail: hasBrandMention
+        ? 'Mentions a commonly impersonated Sri Lankan or global bank, courier, or service—verify through official apps only.'
+        : 'Does not reference a commonly spoofed banking or courier brand.',
+    },
+  ];
+
+  const flagsTriggered = checks
+    .filter((c) => c.status !== 'pass')
+    .map((c) => `${c.label}: ${c.value}`);
+
+  return {
+    inputMode,
+    normalizedUrl: '',
+    defangedUrl: `${inputMode === 'qr' ? 'QR Text: ' : 'Message: '}${defangTextPreview(trimmed, 76)}`,
+    protocol: inputMode === 'qr' ? 'qr-text' : 'text',
+    hostname: inputMode === 'qr' ? 'QR Code Payload' : 'SMS / Message Text',
+    tld: 'N/A',
+    subdomainCount: 0,
+    hasRawIp: false,
+    hasAtSymbol: false,
+    isSuspiciousTld: false,
+    isUrlShortener: false,
+    isHttpOnly: false,
+    hasExcessiveSubdomains: false,
+    isTextOnly: true,
+    checks,
+    flagsTriggered,
+  };
+}
+
 export function createScreenshotOnlyLayer1(screenshotName = 'Uploaded Screenshot'): Layer1Result {
   return {
+    inputMode: 'screenshot',
     normalizedUrl: '',
     defangedUrl: `Screenshot: ${screenshotName}`,
     protocol: 'image',
@@ -292,7 +395,7 @@ export function createScreenshotOnlyLayer1(screenshotName = 'Uploaded Screenshot
         label: 'Multimodal Screenshot Inspection',
         status: 'warn',
         value: screenshotName,
-        detail: 'No manual URL was pasted; analyzing text and embedded links directly from the uploaded screenshot.',
+        detail: 'Analyzing visible text, sender details, and embedded links directly from the uploaded screenshot.',
       },
     ],
     flagsTriggered: [],

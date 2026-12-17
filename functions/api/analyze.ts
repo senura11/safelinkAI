@@ -648,9 +648,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const hasImage = typeof body?.imageBase64 === 'string' && body.imageBase64.trim().length > 0;
   const layer1 = body?.layer1 || {};
 
-  if (!rawUrl && !hasImage) {
+  if (!rawUrl && !hasImage && !messageText) {
     return jsonResponse(
-      { error: 'Provide either a URL or a scam screenshot image to analyze.' },
+      { error: 'Provide a URL, message text, or a scam screenshot image to analyze.' },
       400
     );
   }
@@ -718,7 +718,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const defanged = rawUrl
     ? layer1.defangedUrl || defangUrlServer(rawUrl)
-    : 'Screenshot image uploaded (no manual URL typed)';
+    : hasImage
+      ? 'Screenshot image uploaded (no manual URL typed)'
+      : layer1.defangedUrl || 'SMS / Message text submitted (no standalone URL)';
 
   const redirectSection = redirectTrace
     ? `
@@ -741,11 +743,19 @@ Live RDAP Domain Age & Registration Evidence:
 - RDAP Summary: ${domainAge.summaryForAi || 'N/A'}`
     : '';
 
-  const analysisPrompt = `Analyze the following suspicious ${hasImage ? 'screenshot image and ' : ''}link/message context.
+  const contextKind = hasImage
+    ? 'screenshot image'
+    : rawUrl && messageText
+      ? 'message text with embedded link'
+      : rawUrl
+        ? 'URL'
+        : 'SMS / WhatsApp / Email message text';
 
-Target URL: ${rawUrl || '(No URL manually typed — inspect the uploaded screenshot image for links and sender details)'}
-Defanged URL (use defanged URLs only in whatsappWarning): ${defanged}
-Accompanying Message Text: ${messageText || '(No accompanying text pasted)'}
+  const analysisPrompt = `Analyze the following suspicious ${contextKind}.
+
+Target URL: ${rawUrl || (hasImage ? '(No URL manually typed — inspect the uploaded screenshot image for links and sender details)' : '(No URL found — analyze the message text itself for phishing, OTP scams, fake bank/courier alerts, and social engineering)')}
+Defanged Target (use defanged URLs only in whatsappWarning): ${defanged}
+Message Text: ${messageText || '(No text message provided)'}
 
 Layer 1 Client-Side Heuristic Findings:
 - Protocol: ${layer1.protocol || 'unknown'} (Unsecured HTTP: ${Boolean(layer1.isHttpOnly)})

@@ -223,6 +223,16 @@ export async function downloadSecurityReportPdf({
   // Target & Unmasked Destination Details
   drawSectionHeading('Scanned Target & Redirect Trace');
 
+  const targetLabel = layer1.isScreenshotOnly
+    ? 'Scanned Screenshot'
+    : layer1.isTextOnly
+      ? layer1.inputMode === 'qr'
+        ? 'Scanned QR Text (Defanged)'
+        : 'Scanned Message Text (Defanged)'
+      : layer1.inputMode === 'qr'
+        ? 'Scanned QR Link (Defanged)'
+        : 'Scanned Input (Defanged)';
+
   const targetDisplay = layer1.isScreenshotOnly
     ? screenshotName
       ? `Uploaded Scam Screenshot (${screenshotName})`
@@ -230,7 +240,7 @@ export async function downloadSecurityReportPdf({
     : layer1.defangedUrl;
 
   drawParagraph(
-    `Scanned Input (Defanged): ${targetDisplay}`,
+    `${targetLabel}: ${targetDisplay}`,
     '600 17px "JetBrains Mono", monospace',
     '#0f172a',
     26
